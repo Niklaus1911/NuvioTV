@@ -1,0 +1,14 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: SeriesWatchedBadgeSyncTest#a sync asked for before the active profile is resolved writes to the resolved profile (B0:120).
+# Why the trimmed scope may miss it: The standalone sync test only rejects a stale request. FB likely DOES kill this in MetaDetailsViewModelProfileTest via remoteLoadWaits, as B1 did for r4.d3_no_ready. Contrast b-ready-drop.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+@@ -51,7 +51,6 @@
+     fun sync(evaluate: () -> SeriesWatchedBadge?) {
+         job?.cancel()
+         job = scope.launch {
+-            profileManager.activeProfileReady.first { it }
+             val profileId = profileManager.activeProfileId.value
+             val complete = withTimeoutOrNull(COMPLETE_EPISODES_WAIT_MS) {
+                 watchProgressRepository.observeRemoteProgressLoaded(profileId).first { it }

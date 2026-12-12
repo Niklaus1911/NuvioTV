@@ -1,0 +1,16 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: SeriesWatchedBadgeSyncCompletenessTest#a mark while Simkl reports an error still badges the series and the sync ends (B0:145).
+# Why the trimmed scope may miss it: FB checks the added badge and deadline only. A suspended child survives advanceUntilIdle and is cancelled by the next sync.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+@@ -68,6 +68,9 @@
+                 }
+             } else if (badge.allWatched) {
+                 watchedSeriesStateHolder.updateIds(profileId) { ids -> ids + badge.seriesIds }
++                watchProgressRepository.observeRemoteProgressLoaded(profileId).first { it }
++                watchedSeriesStateHolder.awaitLoaded(profileId)
++                if (profileManager.activeProfileId.value == profileId) sync(evaluate)
+             }
+         }
+     }

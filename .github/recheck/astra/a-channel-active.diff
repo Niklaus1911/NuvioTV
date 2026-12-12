@@ -1,0 +1,15 @@
+# Side A + B (A0/FA and B0/FB)
+# Expected untrimmed killer: AndroidTvChannelSyncServiceProfileTest#cold reconcile with and without settings (A0/B0:74,120) has no stub for the unscoped read.
+# Why the trimmed scope may miss it: FA and FB stub both overloads. The active profile changes only after the first snapshot is selected.
+diff --git a/app/src/main/java/com/nuvio/tv/core/sync/androidtv/AndroidTvChannelSyncService.kt b/app/src/main/java/com/nuvio/tv/core/sync/androidtv/AndroidTvChannelSyncService.kt
+--- a/app/src/main/java/com/nuvio/tv/core/sync/androidtv/AndroidTvChannelSyncService.kt
++++ b/app/src/main/java/com/nuvio/tv/core/sync/androidtv/AndroidTvChannelSyncService.kt
+@@ -101,7 +101,7 @@
+             ChannelSettingsSnapshot(daysCap, dismissed, useEpisodeThumbnails)
+         }
+ 
+-        val inProgressItems = runCatching { cwEnrichmentCache.getInProgressSnapshot(profileId) }
++        val inProgressItems = runCatching { cwEnrichmentCache.getInProgressSnapshot() }
+             .getOrDefault(emptyList())
+         val nextUpItems = runCatching { cwEnrichmentCache.getNextUpSnapshot(profileId) }
+             .getOrDefault(emptyList())

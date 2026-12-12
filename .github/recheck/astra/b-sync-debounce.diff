@@ -1,0 +1,14 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: SeriesWatchedBadgeSyncCompletenessTest#a local non-default profile gets the removal at once (B0:244).
+# Why the trimmed scope may miss it: FB uses advanceUntilIdle on successful syncs. Its timeout check only excludes writing too early.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+@@ -53,6 +53,7 @@
+         job = scope.launch {
+             profileManager.activeProfileReady.first { it }
+             val profileId = profileManager.activeProfileId.value
++            kotlinx.coroutines.delay(1_500L)
+             val complete = withTimeoutOrNull(COMPLETE_EPISODES_WAIT_MS) {
+                 watchProgressRepository.observeRemoteProgressLoaded(profileId).first { it }
+                 watchedSeriesStateHolder.awaitLoaded(profileId)

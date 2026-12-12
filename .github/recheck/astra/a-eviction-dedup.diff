@@ -1,0 +1,16 @@
+# Side A + B (A0/FA and B0/FB)
+# Expected untrimmed killer: ContinueWatchingSnapshotEvictionTest#sync eviction filters the synced profile's snapshots (A0/B0:37) expects the same retained ID in both.
+# Why the trimmed scope may miss it: FA and FB use disjoint IDs in the two filtered snapshots. Only the untouched profile has overlapping IDs.
+diff --git a/app/src/main/java/com/nuvio/tv/data/local/ContinueWatchingEnrichmentCache.kt b/app/src/main/java/com/nuvio/tv/data/local/ContinueWatchingEnrichmentCache.kt
+--- a/app/src/main/java/com/nuvio/tv/data/local/ContinueWatchingEnrichmentCache.kt
++++ b/app/src/main/java/com/nuvio/tv/data/local/ContinueWatchingEnrichmentCache.kt
+@@ -287,7 +287,8 @@
+                 writeInProgressLocked(profileId, keptInProgress, keptInProgress.hashCode())
+             }
+             val nextUp = readNextUpLocked(profileId)
+-            val keptNextUp = nextUp.filter { it.contentId in keepContentIds }
++            val inProgressIds = keptInProgress.mapTo(mutableSetOf()) { it.contentId }
++            val keptNextUp = nextUp.filter { it.contentId in keepContentIds && it.contentId !in inProgressIds }
+             if (keptNextUp.size != nextUp.size) {
+                 writeNextUpLocked(profileId, keptNextUp, keptNextUp.hashCode())
+             }

@@ -1,0 +1,15 @@
+# Side A + B (A0/FA and B0/FB)
+# Expected untrimmed killer: HomeProfileSwitchIsolationTest#backstop - active profile change while Home's ViewModel lives drops the hero backdrop seed (A0/B0:623).
+# Why the trimmed scope may miss it: FA and FB only switch a live Home from 1 to 2. They never return to 1 with a populated hero seed.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModel.kt b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModel.kt
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModel.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/home/HomeViewModel.kt
+@@ -469,7 +469,7 @@
+             // Clear CW state when profile changes so items don't leak between profiles.
+             var previousProfileId = initialProfileId
+             profileManager.activeProfileId.collect { newId ->
+-                if (newId != previousProfileId) {
++                if (newId != 1 && newId != previousProfileId) {
+                     previousProfileId = newId
+                     // Backstop only: a profile switch ends the nav session, which resets the seed and
+                     // tears this Home down. This covers a profile change while this ViewModel lives.

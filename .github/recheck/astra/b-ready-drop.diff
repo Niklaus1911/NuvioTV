@@ -1,0 +1,15 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: SeriesWatchedBadgeSyncTest#a sync asked for before the active profile is resolved writes to the resolved profile (B0:120).
+# Why the trimmed scope may miss it: FB only rejects a stale profile-1 request before resolution. Its positive profile-3 request starts after readiness.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+@@ -51,7 +51,7 @@
+     fun sync(evaluate: () -> SeriesWatchedBadge?) {
+         job?.cancel()
+         job = scope.launch {
+-            profileManager.activeProfileReady.first { it }
++            if (!profileManager.activeProfileReady.value) return@launch
+             val profileId = profileManager.activeProfileId.value
+             val complete = withTimeoutOrNull(COMPLETE_EPISODES_WAIT_MS) {
+                 watchProgressRepository.observeRemoteProgressLoaded(profileId).first { it }

@@ -1,0 +1,14 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: WatchedSeriesStateHolderLivenessTest#clearing the stored ids before the load leaves only the ids written since (B0:369).
+# Why the trimmed scope may miss it: FB clears an inactive store or an already-loaded active store. Neither tests clearing empty memory over nonempty disk before load.
+diff --git a/app/src/main/java/com/nuvio/tv/data/local/WatchedSeriesStateHolder.kt b/app/src/main/java/com/nuvio/tv/data/local/WatchedSeriesStateHolder.kt
+--- a/app/src/main/java/com/nuvio/tv/data/local/WatchedSeriesStateHolder.kt
++++ b/app/src/main/java/com/nuvio/tv/data/local/WatchedSeriesStateHolder.kt
+@@ -354,6 +354,7 @@
+     @Synchronized
+     fun clearStoredIds(profileId: Int) {
+         val current = memory.value
++        if (current.ids.isEmpty()) return
+         val ownsMemory = current.profileId == profileId ||
+             (current.profileId == null && profileManager.activeProfileId.value == profileId)
+         if (ownsMemory) {

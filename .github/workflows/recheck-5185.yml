@@ -1,0 +1,211 @@
+name: Recheck PR 5185 (fix4)
+
+on:
+  push:
+    branches: [ci/recheck-5185]
+
+permissions:
+  contents: read
+
+env:
+  HEAD_SHA: 32e98ffa0424995556cde00148ea792e7f96eb86
+  DEV_SHA: 60b3bd00b4c45c8a1893b46ce7ce344302bfbe68
+  UPSTREAM: https://github.com/NuvioMedia/NuvioTV.git
+  FORK: Niklaus1911/NuvioTV
+  NUVIO_RELEASE_KEY_ALIAS: androiddebugkey
+  NUVIO_RELEASE_KEY_PASSWORD: android
+  NUVIO_RELEASE_STORE_PASSWORD: android
+  GRADLE_OPTS: -Dorg.gradle.daemon=true
+
+jobs:
+  suite:
+    name: full suite (${{ matrix.run }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { run: merge-r1, target: merge }
+          - { run: merge-r2, target: merge }
+          - { run: merge-r3, target: merge }
+          - { run: dev-r1, target: dev }
+          - { run: dev-r2, target: dev }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tools }
+      - run: bash tools/.github/recheck/prep.sh ${{ matrix.target }} src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            src/*.gradle*
+            src/**/*.gradle*
+            src/gradle/wrapper/gradle-wrapper.properties
+      - name: Warm up
+        run: bash tools/.github/recheck/warm.sh src
+      - name: Full unit suite
+        run: |
+          mkdir -p out && cp meta-*.txt out/
+          KEEP_XML=1 RUN_TIMEOUT=7200 bash tools/.github/recheck/run.sh "$PWD/src" "$PWD/out/suite.json" full
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "suite-${{ matrix.run }}", path: out }
+
+  assemble:
+    name: assembleFullDebug (merge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tools }
+      - run: bash tools/.github/recheck/prep.sh merge src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            src/*.gradle*
+            src/**/*.gradle*
+            src/gradle/wrapper/gradle-wrapper.properties
+      - name: Warm up
+        run: bash tools/.github/recheck/warm.sh src
+      - name: Assemble
+        run: |
+          set +e
+          mkdir -p out && cp meta-*.txt out/
+          cd src && ./gradlew --console=plain :app:assembleFullDebug > ../out/assemble.log 2>&1; rc=$?
+          echo "rc=$rc" | tee ../out/assemble.rc
+          ls -l app/build/outputs/apk/full/debug/ | tee -a ../out/assemble.rc || true
+          exit $rc
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: assemble, path: out }
+
+  repeat:
+    name: PR test classes x5 (merge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tools }
+      - run: bash tools/.github/recheck/prep.sh merge src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            src/*.gradle*
+            src/**/*.gradle*
+            src/gradle/wrapper/gradle-wrapper.properties
+      - name: Warm up
+        run: bash tools/.github/recheck/warm.sh src
+      - name: Five runs
+        run: |
+          mkdir -p out && cp meta-*.txt out/
+          for i in 1 2 3 4 5; do
+            echo -n "run $i: "; RUN_TIMEOUT=2400 bash tools/.github/recheck/run.sh "$PWD/src" "$PWD/out/r$i.json" "$PWD/tools/.github/recheck/scope.txt"
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: repeat, path: out }
+
+  commits:
+    name: compile commits (chunk ${{ matrix.chunk }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tools }
+      - run: bash tools/.github/recheck/prep.sh full src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            src/*.gradle*
+            src/**/*.gradle*
+            src/gradle/wrapper/gradle-wrapper.properties
+      - name: Warm up
+        run: bash tools/.github/recheck/warm.sh src
+      - name: Compile each commit
+        run: bash tools/.github/recheck/commits.sh "$PWD/src" "$PWD/out" ${{ matrix.chunk }} 4
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "commits-${{ matrix.chunk }}", path: out }
+
+  revert:
+    name: revert proof (fix ${{ matrix.n }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: 1, sha: e760fb4b33aa821c7daeafbee78b99de00d4cc45 }
+          - { n: 2, sha: 1ebf50ebb9702cd0ef47a5d94921f004ec8710f7 }
+          - { n: 3, sha: b707156ca4b795d22ae8c9d45996a9456d1eb5e6 }
+          - { n: 4, sha: 26e2b9e94124212380acaa468088735f413adff5 }
+          - { n: 5, sha: 382c1e531926ef66b4012d5ae7c462664383c66a }
+          - { n: 6, sha: 32e98ffa0424995556cde00148ea792e7f96eb86 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tools }
+      - run: bash tools/.github/recheck/prep.sh full src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            src/*.gradle*
+            src/**/*.gradle*
+            src/gradle/wrapper/gradle-wrapper.properties
+      - name: Warm up
+        run: bash tools/.github/recheck/warm.sh src
+      - name: Revert proof
+        run: bash tools/.github/recheck/revert.sh "$PWD/src" "$PWD/out" ${{ matrix.sha }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "revert-${{ matrix.n }}", path: out }
+
+  mutation:
+    name: mutants (shard ${{ matrix.shard }}, rep ${{ matrix.rep }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        rep: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tools }
+      - run: bash tools/.github/recheck/prep.sh head src
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            src/*.gradle*
+            src/**/*.gradle*
+            src/gradle/wrapper/gradle-wrapper.properties
+      - name: Warm up
+        run: bash tools/.github/recheck/warm.sh src --init-script "$PWD/tools/.github/recheck/forks.gradle"
+      - name: Mutants
+        run: |
+          mkdir -p out && cp meta-*.txt out/
+          bash tools/.github/recheck/mloop.sh "$PWD/src" "$PWD/out" ${{ matrix.shard }} 12
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "mut-s${{ matrix.shard }}-r${{ matrix.rep }}", path: out }

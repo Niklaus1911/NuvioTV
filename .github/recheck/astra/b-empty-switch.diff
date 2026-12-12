@@ -1,0 +1,23 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: DetailEpisodeSourcesTest#a Details opened before the active profile is resolved (B0:44) checks both tagged emissions.
+# Why the trimmed scope may miss it: FB switches from empty to nonempty. Dropping empty emissions leaves the initial empty UI and the later populated UI unchanged.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt
+@@ -8,6 +8,7 @@
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.combine
+ import kotlinx.coroutines.flow.emitAll
++import kotlinx.coroutines.flow.filter
+ import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.flatMapLatest
+ import kotlinx.coroutines.flow.flow
+@@ -44,7 +45,7 @@
+                 watchedItemsPreferences.getWatchedEpisodesForContent(contentId, profileId),
+                 watchProgressRepository.getAllEpisodeProgress(contentId, profileId),
+                 ::Pair
+-            )
++            ).filter { (watched, progress) -> watched.isNotEmpty() || progress.isNotEmpty() }
+         }
+ 
+     /** [read] for the active profile once it is resolved, and again for each profile that becomes active. */

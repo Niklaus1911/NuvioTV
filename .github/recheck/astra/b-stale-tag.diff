@@ -1,0 +1,18 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: DetailEpisodeSourcesTest#a Details opened before the active profile is resolved (B0:44) checks both tagged emissions.
+# Why the trimmed scope may miss it: FB checks the displayed episodes after a switch, but checks badge ownership only on first resolution.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt
+@@ -50,9 +50,10 @@
+     /** [read] for the active profile once it is resolved, and again for each profile that becomes active. */
+     fun <T> resolvedProfile(read: (profileId: Int) -> Flow<T>): Flow<ProfileScoped<T>> = flow {
+         profileManager.activeProfileReady.first { it }
++        val initialProfileId = profileManager.activeProfileId.value
+         emitAll(
+             profileManager.activeProfileId.flatMapLatest { profileId ->
+-                read(profileId).map { value -> ProfileScoped(profileId, value) }
++                read(profileId).map { value -> ProfileScoped(initialProfileId, value) }
+             }
+         )
+     }

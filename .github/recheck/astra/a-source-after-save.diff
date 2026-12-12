@@ -1,0 +1,22 @@
+# Side A + B (A0/FA and B0/FB)
+# Expected untrimmed killer: TrackingSourceControllerCwSnapshotTest#selecting a progress source clears the CW snapshots even if it switches mid-clear (A0:18, B0:28).
+# Why the trimmed scope may miss it: FA and FB always return the old source from getWatchProgressSource, even after set. Only the original mock reads back the new value.
+diff --git a/app/src/main/java/com/nuvio/tv/core/tracking/TrackingSourceController.kt b/app/src/main/java/com/nuvio/tv/core/tracking/TrackingSourceController.kt
+--- a/app/src/main/java/com/nuvio/tv/core/tracking/TrackingSourceController.kt
++++ b/app/src/main/java/com/nuvio/tv/core/tracking/TrackingSourceController.kt
+@@ -38,7 +38,6 @@
+         mutationMutex.withLock {
+             if (profileManager.activeProfileId.value != profileId) return
+             settingsDataStore.setRememberedWatchProgressSource(null, profileId)
+-            if (settingsDataStore.getWatchProgressSource(profileId) == source) return
+             applyWatchProgressSource(source, profileId)
+         }
+     }
+@@ -96,6 +95,7 @@
+ 
+     private suspend fun applyWatchProgressSource(source: WatchProgressSource, profileId: Int) {
+         settingsDataStore.setWatchProgressSource(source, profileId)
++        if (settingsDataStore.getWatchProgressSource(profileId) == source) return
+         // The stored source changed for [profileId] even when it is no longer active, so its
+         // snapshots of the previous source go too. They name [profileId] and touch no other profile.
+         continueWatchingEnrichmentCache.saveInProgressSnapshot(emptyList(), force = true, profileId = profileId)

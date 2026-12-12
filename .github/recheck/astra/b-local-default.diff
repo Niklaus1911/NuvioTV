@@ -1,0 +1,15 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: SeriesWatchedBadgeSyncCompletenessTest#a local non-default profile gets the removal at once (B0:244).
+# Why the trimmed scope may miss it: FB uses the real local fallback only with profile 1. Its real profile-3 repository uses Trakt and its removals run until idle.
+diff --git a/app/src/main/java/com/nuvio/tv/data/repository/WatchProgressRepositoryImpl.kt b/app/src/main/java/com/nuvio/tv/data/repository/WatchProgressRepositoryImpl.kt
+--- a/app/src/main/java/com/nuvio/tv/data/repository/WatchProgressRepositoryImpl.kt
++++ b/app/src/main/java/com/nuvio/tv/data/repository/WatchProgressRepositoryImpl.kt
+@@ -533,7 +533,7 @@
+                 provider = activeProvider
+             )
+         }.distinctUntilChanged().flatMapLatest { match ->
+-            if (!match.matches) flowOf(false) else match.provider?.remoteProgressLoaded ?: flowOf(true)
++            if (!match.matches) flowOf(false) else match.provider?.remoteProgressLoaded ?: flowOf(profileId == 1)
+         }.distinctUntilChanged()
+ 
+     /** Whether the active provider state is the one a profile's settings resolve to, and that provider. */

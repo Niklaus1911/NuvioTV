@@ -1,0 +1,21 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: WatchedSeriesStateHolderProfileTest#a write computed for profile 1 after the switch to profile 2 (A0:77, B0:81) checks both stores after loading 2.
+# Why the trimmed scope may miss it: FB hides off-profile memory from Home and never checks the old store after this stale validated write.
+diff --git a/app/src/main/java/com/nuvio/tv/data/local/WatchedSeriesStateHolder.kt b/app/src/main/java/com/nuvio/tv/data/local/WatchedSeriesStateHolder.kt
+--- a/app/src/main/java/com/nuvio/tv/data/local/WatchedSeriesStateHolder.kt
++++ b/app/src/main/java/com/nuvio/tv/data/local/WatchedSeriesStateHolder.kt
+@@ -477,7 +477,13 @@
+         revalidateAt: Map<String, Long> = emptyMap(),
+         profileId: Int = profileManager.activeProfileId.value
+     ) {
+-        val current = claimMemoryFor(profileId) ?: return
++        val current = memory.value.let {
++            when (it.profileId) {
++                profileId -> it
++                null -> Memory(profileId).also { claimed -> memory.value = claimed }
++                else -> return
++            }
++        }
+         val idsChanged = current.ids != ids
+         val now = System.currentTimeMillis()
+         val defaultDeadline = now + DEFAULT_TTL_MS

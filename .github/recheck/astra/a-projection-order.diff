@@ -1,0 +1,21 @@
+# Side A + B (A0/FA and B0/FB)
+# Expected untrimmed killer: ServerUserStateProjectionTest#profileSwitchDuringWatchedStateReadStillWritesWatchedStateToEventProfile (A0/B0:752).
+# Why the trimmed scope may miss it: FA and FB verify the progress save only after releasing the watched-state read gate, losing the ordering check.
+diff --git a/app/src/main/java/com/nuvio/tv/data/mediaserver/ServerUserStateProjection.kt b/app/src/main/java/com/nuvio/tv/data/mediaserver/ServerUserStateProjection.kt
+--- a/app/src/main/java/com/nuvio/tv/data/mediaserver/ServerUserStateProjection.kt
++++ b/app/src/main/java/com/nuvio/tv/data/mediaserver/ServerUserStateProjection.kt
+@@ -107,12 +107,12 @@
+             if (profileDeleted()) return
+             if (isNewer(candidate, isSeries, profileId)) progress += candidate
+         }
+-        if (profileDeleted()) return
+-        watchProgressRepository.saveProgressBatch(progress, syncRemote = false, profileId = profileId)
+ 
+         val states = details.userStates.filter { !isSeries || (it.season != null && it.episode != null) }
+         if (profileDeleted()) return
+         val watchedEpisodes = if (isSeries) watchedItemsPreferences.getWatchedEpisodesForContent(meta.id, profileId).first() else emptySet()
++        if (profileDeleted()) return
++        watchProgressRepository.saveProgressBatch(progress, syncRemote = false, profileId = profileId)
+         if (profileDeleted()) return
+         val movieWatched = !isSeries && watchedItemsPreferences.observeAllItems(profileId).first()
+             .any { it.contentId == meta.id && it.season == null && it.episode == null }

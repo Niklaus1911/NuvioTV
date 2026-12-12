@@ -1,0 +1,22 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: SeriesWatchedBadgeSyncTest#the badge waits for the profile's progress provider to finish its first remote load (B0:189).
+# Why the trimmed scope may miss it: FB counts evaluations while the holder is blocked, but uses constant badges and advanceUntilIdle for remote provider completion.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/SeriesWatchedBadgeSync.kt
+@@ -53,13 +53,13 @@
+         job = scope.launch {
+             profileManager.activeProfileReady.first { it }
+             val profileId = profileManager.activeProfileId.value
++            watchedSeriesStateHolder.awaitLoaded(profileId)
++            val badge = evaluate() ?: return@launch
+             val complete = withTimeoutOrNull(COMPLETE_EPISODES_WAIT_MS) {
+                 watchProgressRepository.observeRemoteProgressLoaded(profileId).first { it }
+-                watchedSeriesStateHolder.awaitLoaded(profileId)
+             } != null
+             // Another profile can have become active during the wait; that one is not this sync's.
+             if (profileManager.activeProfileId.value != profileId) return@launch
+-            val badge = evaluate() ?: return@launch
+             if (badge.episodesProfileId != profileId) return@launch
+             if (complete) {
+                 // Changed under the holder's lock, so a write for another series (e.g. Home's) is kept.

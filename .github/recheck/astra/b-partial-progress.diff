@@ -1,0 +1,18 @@
+# Side B (B0/FB)
+# Expected untrimmed killer: DetailEpisodeSourcesTest#episode progress is read for the resolved profile only (B0:65) expects a half-watched episode.
+# Why the trimmed scope may miss it: FB shows only completed entries in its series progress map. No assertion requires an unfinished episode.
+diff --git a/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt b/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt
+--- a/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt
++++ b/app/src/main/java/com/nuvio/tv/ui/screens/detail/DetailEpisodeSources.kt
+@@ -33,7 +33,10 @@
+ ) {
+     /** [contentId]'s episode progress. */
+     fun episodeProgress(contentId: String): Flow<ProfileScoped<Map<Pair<Int, Int>, WatchProgress>>> =
+-        resolvedProfile { profileId -> watchProgressRepository.getAllEpisodeProgress(contentId, profileId) }
++        resolvedProfile { profileId ->
++            watchProgressRepository.getAllEpisodeProgress(contentId, profileId)
++                .map { progress -> progress.filterValues { it.isCompleted() } }
++        }
+ 
+     /** [contentId]'s episodes marked watched, with its episode progress. */
+     fun watchedEpisodes(
