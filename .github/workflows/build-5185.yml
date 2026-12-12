@@ -1,0 +1,79 @@
+name: Perf build of PR 5185
+
+on:
+  push:
+    branches: [ci/build-5185]
+
+permissions:
+  contents: read
+
+env:
+  HEAD_SHA: 36c8d4e46ae7d946745dfd04847dfe406300caff
+  DEV_SHA: 60b3bd00b4c45c8a1893b46ce7ce344302bfbe68
+  UPSTREAM: https://github.com/NuvioMedia/NuvioTV.git
+  FORK: Niklaus1911/NuvioTV
+  NUVIO_RELEASE_KEY_ALIAS: androiddebugkey
+  NUVIO_RELEASE_KEY_PASSWORD: android
+  NUVIO_RELEASE_STORE_PASSWORD: android
+
+jobs:
+  build:
+    name: fullRelease + fullBenchmark (merge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tools }
+      - run: bash tools/.github/recheck/prep.sh merge src
+      - name: Stable signing key
+        env:
+          PERF_KEYSTORE_B64: ${{ secrets.PERF_KEYSTORE_B64 }}
+        run: |
+          echo "$PERF_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/perf.jks"
+          mkdir -p ~/.android && cp "$RUNNER_TEMP/perf.jks" ~/.android/debug.keystore
+          echo "NUVIO_RELEASE_STORE_FILE=$RUNNER_TEMP/perf.jks" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            src/*.gradle*
+            src/**/*.gradle*
+            src/gradle/wrapper/gradle-wrapper.properties
+      - name: Assemble
+        run: |
+          cd src
+          for i in 1 2 3 4; do
+            ./gradlew --console=plain :app:assembleFullRelease :app:assembleFullBenchmark > ../assemble-$i.log 2>&1 && { echo "ok (attempt $i)"; exit 0; }
+            if grep -q -E '429|Could not resolve|Could not GET|Connection reset|timed out' ../assemble-$i.log; then echo "attempt $i: download error, retrying"; sleep $((60 * i)); continue; fi
+            tail -80 ../assemble-$i.log; exit 1
+          done
+          tail -80 ../assemble-4.log; exit 1
+      - name: Collect
+        run: |
+          mkdir -p out && cp meta-*.txt out/
+          for bt in release benchmark; do
+            d=src/app/build/outputs/apk/full/$bt
+            ls -l $d | tee -a out/files.txt
+            for abi in arm64-v8a armeabi-v7a universal; do
+              f=$(ls $d/*-$abi-$bt.apk 2>/dev/null | head -1)
+              [ -n "$f" ] && cp "$f" out/
+            done
+          done
+          AS=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)apksigner
+          AA=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1)aapt2
+          cd out
+          for f in *.apk; do
+            echo "== $f" >> info.txt
+            $AS verify --print-certs "$f" | grep -i 'SHA-256' >> info.txt || true
+            $AA dump badging "$f" | grep -E "^package:|^application-debuggable" >> info.txt || true
+            unzip -l "$f" | grep -E 'baseline.prof|\.dm$|primary.prof' >> info.txt || true
+          done
+          sha256sum *.apk > SHA256SUMS
+          cat info.txt SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with: { name: apks, path: out }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: logs, path: "assemble-*.log" }
