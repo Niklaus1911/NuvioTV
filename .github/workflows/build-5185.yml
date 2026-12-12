@@ -1,4 +1,4 @@
-name: Perf build of PR 5185
+name: Perf build of PR 5185 (release, side-by-side id)
 
 on:
   push:
@@ -18,13 +18,18 @@ env:
 
 jobs:
   build:
-    name: fullRelease + fullBenchmark (merge)
+    name: fullRelease as com.nuvio.tv.perf (merge)
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with: { path: tools }
       - run: bash tools/.github/recheck/prep.sh merge src
+      - name: Side-by-side application id
+        run: |
+          grep -c '^        applicationId = "com.nuvio.tv"$' src/app/build.gradle.kts | grep -qx 1
+          sed -i 's/^        applicationId = "com.nuvio.tv"$/        applicationId = "com.nuvio.tv.perf"/' src/app/build.gradle.kts
+          grep -n 'applicationId' src/app/build.gradle.kts
       - name: Stable signing key
         env:
           PERF_KEYSTORE_B64: ${{ secrets.PERF_KEYSTORE_B64 }}
@@ -45,7 +50,7 @@ jobs:
         run: |
           cd src
           for i in 1 2 3 4; do
-            ./gradlew --console=plain :app:assembleFullRelease :app:assembleFullBenchmark > ../assemble-$i.log 2>&1 && { echo "ok (attempt $i)"; exit 0; }
+            ./gradlew --console=plain :app:assembleFullRelease > ../assemble-$i.log 2>&1 && { echo "ok (attempt $i)"; exit 0; }
             if grep -q -E '429|Could not resolve|Could not GET|Connection reset|timed out' ../assemble-$i.log; then echo "attempt $i: download error, retrying"; sleep $((60 * i)); continue; fi
             tail -80 ../assemble-$i.log; exit 1
           done
@@ -53,7 +58,7 @@ jobs:
       - name: Collect
         run: |
           mkdir -p out && cp meta-*.txt out/
-          for bt in release benchmark; do
+          for bt in release; do
             d=src/app/build/outputs/apk/full/$bt
             ls -l $d | tee -a out/files.txt
             for abi in arm64-v8a armeabi-v7a universal; do
