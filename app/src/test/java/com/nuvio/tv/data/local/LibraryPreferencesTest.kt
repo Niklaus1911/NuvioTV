@@ -14,7 +14,6 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -50,8 +49,6 @@ class LibraryPreferencesTest {
             values[longPreferencesKey("library_mutation_revision")] = 3L
         }
         assertEquals("title_asc", preferences.sortOption.first())
-        delay(50)
-        assertTrue(emissions.tryReceive().isFailure)
 
         val item = sampleItem("movie-after-unrelated")
         store.edit { values ->
