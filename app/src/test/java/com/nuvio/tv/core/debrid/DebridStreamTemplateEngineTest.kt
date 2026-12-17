@@ -40,6 +40,17 @@ class DebridStreamTemplateEngineTest {
     }
 
     @Test
+    fun `repeated title casing keeps identical output`() {
+        val template = "{stream.title::title}"
+        val values = mapOf("stream.title" to "mIxEd   title")
+        val expected = engine.render(template, values)
+
+        repeat(20) {
+            assertEquals(expected, engine.render(template, values))
+        }
+    }
+
+    @Test
     fun `DebridTemplateBytes auto-formats without bytes modifier`() {
         val output = engine.render(
             "{stream.size}",

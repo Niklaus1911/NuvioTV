@@ -46,4 +46,35 @@ class DebridStreamFormatterTest {
         assertTrue(formatted.description.orEmpty().contains("Ready (TB)"))
         assertTrue(formatted.description.orEmpty().contains("Movie.2026.1080p.mkv"))
     }
+
+    @Test
+    fun `repeated formatting keeps identical output`() {
+        val formatter = DebridStreamFormatter(DebridStreamTemplateEngine())
+        val stream = Stream(
+            name = "Original torrent",
+            title = "Movie",
+            description = "Description",
+            url = null,
+            ytId = null,
+            infoHash = "abc123",
+            fileIdx = null,
+            externalUrl = null,
+            behaviorHints = null,
+            addonName = "Addon",
+            addonLogo = null,
+            debridCacheStatus = StreamDebridCacheStatus(
+                providerId = DebridProviders.TORBOX_ID,
+                providerName = "Torbox",
+                state = StreamDebridCacheState.CACHED,
+                cachedName = "Movie.2026.1080p.mkv",
+                cachedSize = 1_500_000_000L
+            )
+        )
+        val settings = DebridSettings()
+        val expected = formatter.format(stream, settings)
+
+        repeat(20) {
+            assertEquals(expected, formatter.format(stream, settings))
+        }
+    }
 }

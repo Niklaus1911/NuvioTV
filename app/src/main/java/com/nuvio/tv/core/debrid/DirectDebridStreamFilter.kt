@@ -17,12 +17,16 @@ import com.nuvio.tv.domain.model.DebridStreamSortKey
 import com.nuvio.tv.domain.model.DebridStreamSortMode
 import com.nuvio.tv.domain.model.DebridStreamVisualTag
 import com.nuvio.tv.domain.model.Stream
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 
 object DirectDebridStreamFilter {
     const val FALLBACK_SOURCE_NAME = "Direct Debrid"
 
     private val tokenRegexCache = ConcurrentHashMap<String, Regex>()
+    private val titleRegexCache = object : LinkedHashMap<String, Regex?>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Regex?>): Boolean = size > 128
+    }
     private val dolbyVisionRegex = Regex("(^|[^a-z0-9])(dv|dovi|dolby[ ._-]?vision)([^a-z0-9]|$)")
     private val hdrRegex = Regex("(^|[^a-z0-9])(hdr|hdr10|hdr10plus|hdr10\\+|hlg)([^a-z0-9]|$)")
     private val releaseGroupRegex = Regex("-([a-z0-9][a-z0-9._]{1,24})($|\\.)", RegexOption.IGNORE_CASE)
@@ -470,9 +474,16 @@ object DirectDebridStreamFilter {
     }
 
     private fun titleRegex(title: String): Regex? {
-        val words = title.lowercase().split(nonAlphanumericRunRegex).filter { it.isNotEmpty() }
-        if (words.isEmpty()) return null
-        return Regex("(^|[^a-z0-9])${words.joinToString("[^a-z0-9]+")}(?=[^a-z0-9]|\$)")
+        val normalizedTitle = title.lowercase()
+        synchronized(titleRegexCache) {
+            if (titleRegexCache.containsKey(normalizedTitle)) return titleRegexCache[normalizedTitle]
+            val words = normalizedTitle.split(nonAlphanumericRunRegex).filter { it.isNotEmpty() }
+            val regex = words.takeUnless { it.isEmpty() }?.let {
+                Regex("(^|[^a-z0-9])${it.joinToString("[^a-z0-9]+")}(?=[^a-z0-9]|\$)")
+            }
+            titleRegexCache[normalizedTitle] = regex
+            return regex
+        }
     }
 
     private fun sourceName(stream: Stream): String {

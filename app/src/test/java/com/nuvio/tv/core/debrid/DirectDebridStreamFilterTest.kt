@@ -558,6 +558,18 @@ class DirectDebridStreamFilterTest {
     }
 
     @Test
+    fun `repeated title filtering preserves regex metacharacter titles`() {
+        val title = "A+B (C)"
+        val releaseName = "A+B.(C).2024.ITA.1080p.WEB-DL.x264-GRP.mkv"
+        val stream = stream(resolve = resolve().copy(title = title)).copy(description = releaseName)
+
+        val expected = DirectDebridStreamFilter.facts(stream, DebridSettings()).languages
+        repeat(20) {
+            assertEquals(expected, DirectDebridStreamFilter.facts(stream, DebridSettings()).languages)
+        }
+    }
+
+    @Test
     fun `does not read the parsed title as the stream language`() {
         val resolve = resolve()
         val parsed = resolve.stream?.raw?.parsed?.copy(parsedTitle = "The French Dispatch")

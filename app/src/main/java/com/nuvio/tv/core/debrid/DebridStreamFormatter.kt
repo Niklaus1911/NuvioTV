@@ -18,6 +18,10 @@ import javax.inject.Singleton
 class DebridStreamFormatter @Inject constructor(
     private val engine: DebridStreamTemplateEngine
 ) {
+    private companion object {
+        val whitespaceRegex = Regex("\\s+")
+    }
+
     fun format(
         stream: Stream,
         settings: DebridSettings,
@@ -45,7 +49,7 @@ class DebridStreamFormatter @Inject constructor(
         val name = engine.render(settings.streamNameTemplate, values)
             .lineSequence()
             .joinToString(" ") { it.trim() }
-            .replace(Regex("\\s+"), " ")
+            .replace(whitespaceRegex, " ")
             .trim()
         val description = engine.render(settings.streamDescriptionTemplate, values)
             .lineSequence()

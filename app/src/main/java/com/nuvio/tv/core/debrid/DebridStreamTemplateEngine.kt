@@ -9,6 +9,10 @@ internal data class DebridTemplateBytes(val value: Long)
 
 @Singleton
 class DebridStreamTemplateEngine @Inject constructor() {
+    private companion object {
+        val whitespaceRegex = Regex("\\s+")
+    }
+
     fun render(template: String, values: Map<String, Any?>): String {
         if (template.isEmpty()) return ""
         val out = StringBuilder()
@@ -368,7 +372,7 @@ class DebridStreamTemplateEngine @Inject constructor() {
     }
 
     private fun String.titleCased(): String {
-        return split(Regex("\\s+"))
+        return split(whitespaceRegex)
             .joinToString(" ") { word ->
                 if (word.isBlank()) {
                     word
