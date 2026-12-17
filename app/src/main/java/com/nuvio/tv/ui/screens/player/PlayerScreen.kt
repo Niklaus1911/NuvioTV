@@ -2872,6 +2872,7 @@ private fun PartyStatusPillHost(
     )
 }
 
+@Composable
 private fun PlayerControlsOverlay(
     uiState: PlayerUiState,
     playerBadges: List<StreamBadge>,
