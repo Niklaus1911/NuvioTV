@@ -1574,24 +1574,26 @@ class FolderDetailViewModel @Inject constructor(
     }
 
     private fun updateItemInTabs(itemId: String, transform: (MetaPreview) -> MetaPreview): MetaPreview? {
-        var updatedItem: MetaPreview? = null
+        var firstUpdatedItem: MetaPreview? = null
         _uiState.update { state ->
             var changed = false
+            var firstMatchInPass: MetaPreview? = null
             val updatedTabs = state.tabs.map { tab ->
                 val row = tab.catalogRow ?: return@map tab
                 val idx = row.items.indexOfFirst { it.id == itemId }
                 if (idx < 0) return@map tab
                 val merged = transform(row.items[idx])
-                updatedItem = merged
+                if (firstMatchInPass == null) firstMatchInPass = merged
                 if (merged == row.items[idx]) return@map tab
                 changed = true
                 val items = row.items.toMutableList()
                 items[idx] = merged
                 tab.copy(catalogRow = row.copy(items = items))
             }
+            firstUpdatedItem = firstMatchInPass
             if (changed) state.copy(tabs = updatedTabs) else state
         }
-        return updatedItem
+        return firstUpdatedItem
     }
 
     fun scrollToTop() {
