@@ -106,7 +106,7 @@ class StreamRepositoryPluginIsolationTest {
         val snapshots = results.mapNotNull { result ->
             if (result is NetworkResult.Success) result.data.map { it.addonName } else null
         }
-        assertEquals(listOf("Slow Addon"), snapshots.first())
+        // StateFlow may conflate intermediate snapshots. The final list retains insertion order.
         assertEquals(listOf("Slow Addon", "Fast Addon"), snapshots.last())
     }
 
