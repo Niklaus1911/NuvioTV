@@ -71,14 +71,17 @@ class LocalDebridAvailabilityServiceTest {
     }
 
     @Test
-    fun `search session coalesces overlapping hashes across groups`() = runTest {
+    fun `search session batches missing hashes and coalesces overlapping hashes across groups`() = runTest {
         val localDebridService = mockk<LocalDebridService>()
         coEvery { localDebridService.checkCached(any(), any()) } answers {
-            val hash = secondArg<List<String>>().single()
-            if (hash == "abc123") {
-                mapOf(hash to LocalDebridCachedItem("cached.mkv", 123L))
-            } else {
-                emptyMap()
+            val requested = secondArg<List<String>>()
+            buildMap {
+                if ("abc123" in requested) {
+                    put("abc123", LocalDebridCachedItem("cached.mkv", 123L))
+                }
+                if ("ghi789" in requested) {
+                    put("ghi789", LocalDebridCachedItem("extra.mkv", 456L))
+                }
             }
         }
         val service = service(localDebridService)
@@ -95,12 +98,18 @@ class LocalDebridAvailabilityServiceTest {
                 }
             }.awaitAll()
         }
+        val partialOverlap = session.annotateCachedAvailability(
+            listOf(group("Addon D", listOf(stream(infoHash = "DEF456"), stream(infoHash = "GHI789"))))
+        ).single()
 
         assertEquals(3, results.size)
         assertEquals(List(3) { StreamDebridCacheState.CACHED }, results.map { it.streams[0].debridCacheStatus?.state })
         assertEquals(List(3) { StreamDebridCacheState.NOT_CACHED }, results.map { it.streams[1].debridCacheStatus?.state })
-        coVerify(exactly = 1) { localDebridService.checkCached(any(), listOf("abc123")) }
-        coVerify(exactly = 1) { localDebridService.checkCached(any(), listOf("def456")) }
+        assertEquals(StreamDebridCacheState.NOT_CACHED, partialOverlap.streams[0].debridCacheStatus?.state)
+        assertEquals(StreamDebridCacheState.CACHED, partialOverlap.streams[1].debridCacheStatus?.state)
+        coVerify(exactly = 1) { localDebridService.checkCached(any(), listOf("abc123", "def456")) }
+        coVerify(exactly = 1) { localDebridService.checkCached(any(), listOf("ghi789")) }
+        coVerify(exactly = 2) { localDebridService.checkCached(any(), any()) }
     }
 
     @Test

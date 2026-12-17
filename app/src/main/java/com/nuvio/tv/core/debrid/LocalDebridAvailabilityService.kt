@@ -7,9 +7,10 @@ import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.model.StreamDebridCacheStatus
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -39,8 +40,58 @@ class LocalDebridAvailabilityService @Inject constructor(
             }.distinct()
             if (hashes.isEmpty()) return groups
 
-            val pending = hashes.associateWith { hash -> lookup(account, hash) }
-            val cached = buildMap {
+            val pending = LinkedHashMap<String, Deferred<LookupResult>>(hashes.size)
+            val missing = mutableListOf<Pair<String, CompletableDeferred<LookupResult>>>()
+            for (hash in hashes) {
+                val key = LookupKey(account.provider.id, account.apiKey, hash)
+                val fresh = CompletableDeferred<LookupResult>()
+                val prior = lookups.putIfAbsent(key, fresh)
+                if (prior != null) {
+                    pending[hash] = prior
+                } else {
+                    pending[hash] = fresh
+                    missing += hash to fresh
+                }
+            }
+
+            if (missing.isNotEmpty()) {
+                val batchJob = scope.launch {
+                    val missingHashes = missing.map { it.first }
+                    try {
+                        val batchResult = localDebridService.checkCached(account, missingHashes)
+                        for ((hash, deferred) in missing) {
+                            val resolved = if (batchResult == null) {
+                                LookupResult.Unknown
+                            } else {
+                                batchResult[hash]?.let(LookupResult::Cached) ?: LookupResult.NotCached
+                            }
+                            deferred.complete(resolved)
+                        }
+                    } catch (error: CancellationException) {
+                        for ((_, deferred) in missing) {
+                            deferred.cancel(error)
+                        }
+                        throw error
+                    } catch (_: Exception) {
+                        for ((_, deferred) in missing) {
+                            deferred.complete(LookupResult.Unknown)
+                        }
+                    }
+                }
+                batchJob.invokeOnCompletion { cause ->
+                    for ((_, deferred) in missing) {
+                        if (!deferred.isCompleted) {
+                            if (cause is CancellationException) {
+                                deferred.cancel(cause)
+                            } else {
+                                deferred.complete(LookupResult.Unknown)
+                            }
+                        }
+                    }
+                }
+            }
+
+            val cached = buildMap(hashes.size) {
                 pending.forEach { (hash, deferred) -> put(hash, deferred.await()) }
             }
             return groups.updateAvailabilityStatus { stream ->
@@ -70,26 +121,6 @@ class LocalDebridAvailabilityService @Inject constructor(
                             state = StreamDebridCacheState.UNKNOWN
                         )
                     )
-                }
-            }
-        }
-
-        private fun lookup(account: DebridServiceCredential, hash: String): Deferred<LookupResult> {
-            val key = LookupKey(account.provider.id, account.apiKey, hash)
-            return lookups.computeIfAbsent(key) {
-                scope.async {
-                    try {
-                        val cached = localDebridService.checkCached(account, listOf(hash))
-                        if (cached == null) {
-                            LookupResult.Unknown
-                        } else {
-                            cached[hash]?.let(LookupResult::Cached) ?: LookupResult.NotCached
-                        }
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (_: Exception) {
-                        LookupResult.Unknown
-                    }
                 }
             }
         }
