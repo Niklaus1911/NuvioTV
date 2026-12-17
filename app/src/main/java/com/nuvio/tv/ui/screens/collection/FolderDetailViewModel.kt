@@ -1557,10 +1557,18 @@ class FolderDetailViewModel @Inject constructor(
 
     private fun publishEnrichedPreview(itemId: String, item: MetaPreview) {
         val withRatings = if (item.mdbListRatings == null) {
-            val existingRatings = _enrichedPreviews.value[itemId]?.mdbListRatings
-            val ratings = existingRatings
+            val existingPreview = _enrichedPreviews.value[itemId]
+            val existingRatings = existingPreview?.mdbListRatings
+            val tabItem = if (existingRatings == null) {
+                _uiState.value.tabs
+                    .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == itemId } }
+            } else null
+            val ratings = existingRatings ?: tabItem?.mdbListRatings
             if (ratings != null) {
-                val order = _enrichedPreviews.value[itemId]?.mdbListRatingOrder
+                val order = existingPreview?.mdbListRatingOrder
+                    ?: (tabItem ?: _uiState.value.tabs
+                        .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == itemId } })
+                        ?.mdbListRatingOrder
                     ?: currentMdbListSettings?.enabledRatingOrder()
                     ?: com.nuvio.tv.domain.model.MDBListSettings.DEFAULT_RATING_ORDER
                 item.copy(
