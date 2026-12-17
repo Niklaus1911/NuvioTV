@@ -6,6 +6,11 @@ import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.model.StreamDebridCacheStatus
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -14,6 +19,82 @@ class LocalDebridAvailabilityService @Inject constructor(
     private val dataStore: DebridSettingsDataStore,
     private val localDebridService: LocalDebridService
 ) {
+    fun newSession(scope: CoroutineScope): Session? = Session(scope)
+
+    inner class Session internal constructor(
+        private val scope: CoroutineScope
+    ) {
+        private val lookups = ConcurrentHashMap<LookupKey, Deferred<LookupResult>>()
+
+        suspend fun markChecking(groups: List<AddonStreams>): List<AddonStreams> =
+            this@LocalDebridAvailabilityService.markChecking(groups)
+
+        suspend fun annotateCachedAvailability(groups: List<AddonStreams>): List<AddonStreams> {
+            val account = cacheCheckAccount() ?: return groups
+            val hashes = groups.flatMap { group ->
+                group.streams.mapNotNull { stream ->
+                    stream.localAvailabilityHash()
+                        ?.takeUnless { stream.debridCacheStatus?.state in FINAL_CACHE_STATES }
+                }
+            }.distinct()
+            if (hashes.isEmpty()) return groups
+
+            val pending = hashes.associateWith { hash -> lookup(account, hash) }
+            val cached = buildMap {
+                pending.forEach { (hash, deferred) -> put(hash, deferred.await()) }
+            }
+            return groups.updateAvailabilityStatus { stream ->
+                val hash = stream.localAvailabilityHash() ?: return@updateAvailabilityStatus stream
+                if (stream.debridCacheStatus?.state in FINAL_CACHE_STATES) return@updateAvailabilityStatus stream
+                when (val result = cached[hash]) {
+                    is LookupResult.Cached -> stream.copy(
+                        debridCacheStatus = StreamDebridCacheStatus(
+                            providerId = account.provider.id,
+                            providerName = account.provider.displayName,
+                            state = StreamDebridCacheState.CACHED,
+                            cachedName = result.item.name,
+                            cachedSize = result.item.size
+                        )
+                    )
+                    LookupResult.NotCached -> stream.copy(
+                        debridCacheStatus = StreamDebridCacheStatus(
+                            providerId = account.provider.id,
+                            providerName = account.provider.displayName,
+                            state = StreamDebridCacheState.NOT_CACHED
+                        )
+                    )
+                    LookupResult.Unknown, null -> stream.copy(
+                        debridCacheStatus = StreamDebridCacheStatus(
+                            providerId = account.provider.id,
+                            providerName = account.provider.displayName,
+                            state = StreamDebridCacheState.UNKNOWN
+                        )
+                    )
+                }
+            }
+        }
+
+        private fun lookup(account: DebridServiceCredential, hash: String): Deferred<LookupResult> {
+            val key = LookupKey(account.provider.id, account.apiKey, hash)
+            return lookups.computeIfAbsent(key) {
+                scope.async {
+                    try {
+                        val cached = localDebridService.checkCached(account, listOf(hash))
+                        if (cached == null) {
+                            LookupResult.Unknown
+                        } else {
+                            cached[hash]?.let(LookupResult::Cached) ?: LookupResult.NotCached
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        LookupResult.Unknown
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun markChecking(groups: List<AddonStreams>): List<AddonStreams> {
         val account = cacheCheckAccount() ?: return groups
         return groups.updateAvailabilityStatus { stream ->
@@ -84,6 +165,18 @@ class LocalDebridAvailabilityService @Inject constructor(
         return settings.activeResolverCredential
             ?.takeIf { credential -> credential.provider.supports(DebridProviderCapability.LocalTorrentCacheCheck) }
     }
+}
+
+private data class LookupKey(
+    val providerId: String,
+    val apiKey: String,
+    val hash: String
+)
+
+private sealed interface LookupResult {
+    data class Cached(val item: LocalDebridCachedItem) : LookupResult
+    data object NotCached : LookupResult
+    data object Unknown : LookupResult
 }
 
 private val FINAL_CACHE_STATES = setOf(

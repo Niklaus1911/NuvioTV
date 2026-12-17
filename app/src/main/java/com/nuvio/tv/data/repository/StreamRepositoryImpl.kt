@@ -288,6 +288,7 @@ class StreamRepositoryImpl @Inject constructor(
             var usenetResults = emptyList<AddonStreams>()
 
             coroutineScope {
+                val availabilitySession = localDebridAvailabilityService.newSession(this)
                 // Channel to receive results as they complete
                 val resultChannel = Channel<StreamSourceUpdate>(Channel.UNLIMITED)
                 
@@ -329,12 +330,16 @@ class StreamRepositoryImpl @Inject constructor(
                                         val namedStreams = streamsResult.data.map {
                                             it.copy(addonName = addon.displayName, addonLogo = addon.logo)
                                         }
-                                        resultChannel.send(
-                                            StreamSourceUpdate.Addon(AddonStreams(
+                                        val group = prepareAddonStreams(
+                                            AddonStreams(
                                                 addonName = addon.displayName,
                                                 addonLogo = addon.logo,
                                                 streams = namedStreams
-                                            ))
+                                            ),
+                                            availabilitySession
+                                        )
+                                        resultChannel.send(
+                                            StreamSourceUpdate.Addon(group)
                                         )
                                     } else {
                                         // Stream endpoint returned empty - try inline
@@ -343,12 +348,16 @@ class StreamRepositoryImpl @Inject constructor(
                                             addon, type, videoId
                                         )
                                         if (inlineStreams.isNotEmpty()) {
-                                            resultChannel.send(
-                                                StreamSourceUpdate.Addon(AddonStreams(
+                                            val group = prepareAddonStreams(
+                                                AddonStreams(
                                                     addonName = addon.displayName,
                                                     addonLogo = addon.logo,
                                                     streams = inlineStreams
-                                                ))
+                                                ),
+                                                availabilitySession
+                                            )
+                                            resultChannel.send(
+                                                StreamSourceUpdate.Addon(group)
                                             )
                                         } else {
                                             attemptedFailures += buildMissingStreamFailure(addon)
@@ -381,7 +390,14 @@ class StreamRepositoryImpl @Inject constructor(
                         try {
                             val streams = source.load()
                             if (streams.isNotEmpty()) {
-                                resultChannel.send(StreamSourceUpdate.Addon(AddonStreams(source.name, null, streams)))
+                                resultChannel.send(
+                                    StreamSourceUpdate.Addon(
+                                        prepareAddonStreams(
+                                            AddonStreams(source.name, null, streams),
+                                            availabilitySession
+                                        )
+                                    )
+                                )
                             } else {
                                 attemptedFailures += StreamAttemptFailure(
                                     addonName = source.name,
@@ -426,7 +442,8 @@ class StreamRepositoryImpl @Inject constructor(
                                 episode = pluginEpisode,
                                 priorityBingeGroup = priorityBingeGroup,
                                 preferredPluginOnly = preferredPluginOnly,
-                                resultChannel = resultChannel
+                                resultChannel = resultChannel,
+                                availabilitySession = availabilitySession
                             )
                         }
                         if (continuePluginOnly) {
@@ -458,9 +475,7 @@ class StreamRepositoryImpl @Inject constructor(
                     when (result) {
                         is StreamSourceUpdate.Addon -> {
                             val group = result.group
-                            val checking = localDebridAvailabilityService.markChecking(listOf(group)).firstOrNull() ?: group
-                            val checked = localDebridAvailabilityService.annotateCachedAvailability(listOf(checking)).firstOrNull() ?: checking
-                            mergePresentedResult(accumulatedResults, checked, debridSettings)
+                            mergePresentedResult(accumulatedResults, group, debridSettings)
                         }
                         // Each update replaces the entire snapshot: sorting, deduplication or the
                         // result limit can remove releases from a previously emitted group.
@@ -597,6 +612,22 @@ class StreamRepositoryImpl @Inject constructor(
         }
     }
 
+    private suspend fun prepareAddonStreams(
+        group: AddonStreams,
+        availabilitySession: LocalDebridAvailabilityService.Session?
+    ): AddonStreams {
+        val checking = if (availabilitySession != null) {
+            availabilitySession.markChecking(listOf(group)).firstOrNull() ?: group
+        } else {
+            localDebridAvailabilityService.markChecking(listOf(group)).firstOrNull() ?: group
+        }
+        return if (availabilitySession != null) {
+            availabilitySession.annotateCachedAvailability(listOf(checking)).firstOrNull() ?: checking
+        } else {
+            localDebridAvailabilityService.annotateCachedAvailability(listOf(checking)).firstOrNull() ?: checking
+        }
+    }
+
     private fun presentStreams(result: AddonStreams, debridSettings: DebridSettings): AddonStreams {
         return debridStreamPresentation.apply(
             groups = listOf(result),
@@ -629,7 +660,8 @@ class StreamRepositoryImpl @Inject constructor(
         episode: Int?,
         priorityBingeGroup: String?,
         preferredPluginOnly: Boolean,
-        resultChannel: Channel<StreamSourceUpdate>
+        resultChannel: Channel<StreamSourceUpdate>,
+        availabilitySession: LocalDebridAvailabilityService.Session?
     ) {
         // Check if plugins are enabled
         if (!pluginManager.pluginsEnabled.first()) {
@@ -663,7 +695,11 @@ class StreamRepositoryImpl @Inject constructor(
                         addonLogo = if (groupByRepository) null else scraper.logo,
                         streams = results.map { result -> result.toPluginStream(scraper, addonName) }
                     )
-                    resultChannel.send(StreamSourceUpdate.Addon(addonStreams))
+                    resultChannel.send(
+                        StreamSourceUpdate.Addon(
+                            prepareAddonStreams(addonStreams, availabilitySession)
+                        )
+                    )
                     Log.d(TAG, "Streamed ${results.size} results from ${scraper.name}")
                 }
             }

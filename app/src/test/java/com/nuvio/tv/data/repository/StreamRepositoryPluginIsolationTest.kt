@@ -35,8 +35,12 @@ import com.nuvio.tv.domain.repository.AddonRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
+import io.mockk.any
+import io.mockk.firstArg
+import io.mockk.match
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +57,34 @@ import org.junit.Test
 import retrofit2.Response
 
 class StreamRepositoryPluginIsolationTest {
+    @Test
+    fun `slow debrid availability does not block a faster addon`() = runTest {
+        val slow = compatibleAddon(name = "Slow Addon", id = "slow-addon")
+        val fast = compatibleAddon(name = "Fast Addon", id = "fast-addon")
+        val harness = newHarness(emptyList(), addons = listOf(slow, fast))
+        val slowAvailabilityStarted = CompletableDeferred<Unit>()
+        val releaseSlowAvailability = CompletableDeferred<Unit>()
+        coEvery {
+            harness.availability.markChecking(match { it.single().addonName == "Slow Addon" })
+        } coAnswers {
+            slowAvailabilityStarted.complete(Unit)
+            releaseSlowAvailability.await()
+            firstArg()
+        }
+
+        val firstSuccessDeferred = async {
+            harness.repository.getStreamsFromAllAddons("movie", "tt123", null, null)
+                .first { result ->
+                    result is NetworkResult.Success && result.data.any { it.addonName == "Fast Addon" }
+                }
+        }
+        withTimeout(1_000) { slowAvailabilityStarted.await() }
+        val firstSuccess = withTimeout(1_000) { firstSuccessDeferred.await() }
+
+        assertTrue((firstSuccess as NetworkResult.Success).data.none { it.addonName == "Slow Addon" })
+        releaseSlowAvailability.complete(Unit)
+    }
+
     @Test
     fun `addon results arrive while plugin TMDB lookup is pending`() = runBlocking {
         val harness = newHarness(listOf(compatibleScraper()))
@@ -413,6 +445,7 @@ class StreamRepositoryPluginIsolationTest {
             firstArg<List<AddonStreams>>()
         }
         val availability = mockk<LocalDebridAvailabilityService>()
+        every { availability.newSession(any()) } returns null
         coEvery { availability.markChecking(any()) } coAnswers {
             firstArg<List<AddonStreams>>()
         }
@@ -446,13 +479,17 @@ class StreamRepositoryPluginIsolationTest {
             api = api,
             tmdbService = tmdbService,
             addonRepository = addonRepository,
-            pluginManager = pluginManager
+            pluginManager = pluginManager,
+            availability = availability
         )
     }
 
-    private fun compatibleAddon(): Addon = Addon(
-        id = "fast-addon",
-        name = "Fast Addon",
+    private fun compatibleAddon(
+        name: String = "Fast Addon",
+        id: String = "fast-addon"
+    ): Addon = Addon(
+        id = id,
+        name = name,
         version = "1.0.0",
         description = null,
         logo = ADDON_LOGO,
@@ -493,6 +530,7 @@ class StreamRepositoryPluginIsolationTest {
         val api: AddonApi,
         val tmdbService: TmdbService,
         val addonRepository: AddonRepository,
-        val pluginManager: PluginManager
+        val pluginManager: PluginManager,
+        val availability: LocalDebridAvailabilityService
     )
 }

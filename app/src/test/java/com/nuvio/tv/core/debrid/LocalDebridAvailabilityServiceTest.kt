@@ -7,9 +7,15 @@ import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.StreamBehaviorHints
 import com.nuvio.tv.domain.model.StreamDebridCacheState
 import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.any
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.secondArg
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -66,6 +72,65 @@ class LocalDebridAvailabilityServiceTest {
         assertEquals(DebridProviders.TORBOX_ID, status?.providerId)
     }
 
+    @Test
+    fun `search session coalesces overlapping hashes across groups`() = runTest {
+        val localDebridService = mockk<LocalDebridService>()
+        coEvery { localDebridService.checkCached(any(), any()) } answers {
+            val hash = secondArg<List<String>>().single()
+            if (hash == "abc123") {
+                mapOf(hash to LocalDebridCachedItem("cached.mkv", 123L))
+            } else {
+                emptyMap()
+            }
+        }
+        val service = service(localDebridService)
+        val session = service.newSession(this)!!
+
+        val results = coroutineScope {
+            listOf("Addon A", "Addon B", "Addon C").map { addonName ->
+                async {
+                    session.annotateCachedAvailability(
+                        listOf(
+                            group(addonName, listOf(stream(infoHash = "ABC123"), stream(infoHash = "DEF456")))
+                        )
+                    ).single()
+                }
+            }.awaitAll()
+        }
+
+        assertEquals(3, results.size)
+        assertEquals(List(3) { StreamDebridCacheState.CACHED }, results.map { it.streams[0].debridCacheStatus?.state })
+        assertEquals(List(3) { StreamDebridCacheState.NOT_CACHED }, results.map { it.streams[1].debridCacheStatus?.state })
+        coVerify(exactly = 1) { localDebridService.checkCached(any(), listOf("abc123")) }
+        coVerify(exactly = 1) { localDebridService.checkCached(any(), listOf("def456")) }
+    }
+
+    @Test
+    fun `search session does not retain availability across searches`() = runTest {
+        val localDebridService = mockk<LocalDebridService>()
+        coEvery { localDebridService.checkCached(any(), any()) } returns emptyMap()
+        val service = service(localDebridService)
+        val group = group(listOf(stream(infoHash = "ABC123")))
+
+        service.newSession(this)!!.annotateCachedAvailability(listOf(group))
+        service.newSession(this)!!.annotateCachedAvailability(listOf(group))
+
+        coVerify(exactly = 2) { localDebridService.checkCached(any(), listOf("abc123")) }
+    }
+
+    @Test
+    fun `search session isolates provider lookup failure as unknown`() = runTest {
+        val localDebridService = mockk<LocalDebridService>()
+        coEvery { localDebridService.checkCached(any(), any()) } throws IllegalStateException("boom")
+        val service = service(localDebridService)
+
+        val result = service.newSession(this)!!.annotateCachedAvailability(
+            listOf(group(listOf(stream(infoHash = "ABC123"))))
+        )
+
+        assertEquals(StreamDebridCacheState.UNKNOWN, result.single().streams.single().debridCacheStatus?.state)
+    }
+
     private fun service(
         localDebridService: LocalDebridService = mockk(relaxed = true)
     ): LocalDebridAvailabilityService {
@@ -79,9 +144,11 @@ class LocalDebridAvailabilityServiceTest {
         return LocalDebridAvailabilityService(dataStore, localDebridService)
     }
 
-    private fun group(streams: List<Stream>): AddonStreams =
+    private fun group(streams: List<Stream>): AddonStreams = group("Addon", streams)
+
+    private fun group(addonName: String, streams: List<Stream>): AddonStreams =
         AddonStreams(
-            addonName = "Addon",
+            addonName = addonName,
             addonLogo = null,
             streams = streams
         )
