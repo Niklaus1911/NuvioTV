@@ -8,10 +8,8 @@ import com.nuvio.tv.domain.model.StreamBehaviorHints
 import com.nuvio.tv.domain.model.StreamDebridCacheState
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.any
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.secondArg
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
