@@ -11,7 +11,6 @@ import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -22,14 +21,12 @@ class BoundedImageRequestsTest {
     @Test
     fun `collection folder cover and focus gif requests bind exact pixel dimensions and unique keys`() = runTest {
         val url = "https://example.com/folder-cover.jpg"
-        val small = collectionFolderCoverRequest(context, url, 240, 360)
-        val large = collectionFolderCoverRequest(context, url, 480, 720)
+        val small = requireNotNull(collectionFolderCoverRequest(context, url, 240, 360))
+        val large = requireNotNull(collectionFolderCoverRequest(context, url, 480, 720))
         val gif = collectionFolderFocusGifRequest(context, url, 240, 360)
 
-        assertNotNull(small)
-        assertNotNull(large)
-        assertEquals(Size(Dimension(240), Dimension(360)), small!!.sizeResolver.size())
-        assertEquals(Size(Dimension(480), Dimension(720)), large!!.sizeResolver.size())
+        assertEquals(Size(Dimension(240), Dimension(360)), small.sizeResolver.size())
+        assertEquals(Size(Dimension(480), Dimension(720)), large.sizeResolver.size())
         assertEquals(Size(Dimension(240), Dimension(360)), gif.sizeResolver.size())
         assertNotEquals(small.memoryCacheKey, large.memoryCacheKey)
         assertNotEquals(small.memoryCacheKey, gif.memoryCacheKey)
