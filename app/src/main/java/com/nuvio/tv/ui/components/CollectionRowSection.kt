@@ -262,8 +262,11 @@ private fun FolderCard(
 
     val shape = RoundedCornerShape(posterCardStyle.cornerRadius)
     val cardDepthStyle = LocalCardDepthStyle.current
+    val density = LocalDensity.current
+    val widthPx = remember(density, tileWidth) { with(density) { tileWidth.roundToPx() }.coerceAtLeast(1) }
+    val heightPx = remember(density, tileHeight) { with(density) { tileHeight.roundToPx() }.coerceAtLeast(1) }
     val activeImageUrl = collectionFolderCardImageUrl(folder, isFocused)
-    val coverRequest = rememberCollectionFolderCover(activeImageUrl)
+    val coverRequest = rememberCollectionFolderCover(activeImageUrl, widthPx, heightPx)
     val loadedCover = remember(activeImageUrl) { mutableStateOf<Image?>(null) }
     val cardGlow = rememberArtworkBackedCardGlow(
         cover = loadedCover.value,
@@ -342,6 +345,14 @@ private fun FolderCard(
             // GIF overlay: show on top of cover image or emoji, visible only once loaded
             val focusGifUrl = if (isFocused && folder.focusGifEnabled) folder.focusGifUrl else null
             if (!focusGifUrl.isNullOrBlank()) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val gifModel = remember(context, focusGifUrl, widthPx, heightPx) {
+                    coil3.request.ImageRequest.Builder(context)
+                        .data(focusGifUrl)
+                        .memoryCacheKey("${focusGifUrl}_${widthPx}x${heightPx}")
+                        .size(width = widthPx, height = heightPx)
+                        .build()
+                }
                 var gifLoaded by remember(focusGifUrl) { mutableStateOf(false) }
                 val gifAlpha by animateFloatAsState(
                     targetValue = if (gifLoaded) 1f else 0f,
@@ -349,7 +360,7 @@ private fun FolderCard(
                     label = "gifFadeIn"
                 )
                 AsyncImage(
-                    model = focusGifUrl,
+                    model = gifModel,
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxSize()

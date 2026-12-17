@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.components
 
+import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -17,11 +18,24 @@ fun collectionFolderCardImageUrl(
     return firstNonBlank(folder.coverImageUrl)
 }
 
+internal fun collectionFolderCoverRequest(
+    context: Context,
+    url: String?,
+    widthPx: Int,
+    heightPx: Int
+): ImageRequest? = url?.let {
+    ImageRequest.Builder(context)
+        .data(it)
+        .size(width = widthPx, height = heightPx)
+        .collectionCover()
+        .build()
+}
+
 @Composable
-internal fun rememberCollectionFolderCover(url: String?): ImageRequest? {
+internal fun rememberCollectionFolderCover(url: String?, widthPx: Int = 1, heightPx: Int = 1): ImageRequest? {
     val context = LocalContext.current
-    return remember(context, url) {
-        url?.let { ImageRequest.Builder(context).data(it).collectionCover().build() }
+    return remember(context, url, widthPx, heightPx) {
+        collectionFolderCoverRequest(context, url, widthPx.coerceAtLeast(1), heightPx.coerceAtLeast(1))
     }
 }
 

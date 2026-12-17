@@ -73,6 +73,7 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.Icon
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import coil3.Image
@@ -384,6 +385,9 @@ fun GridHomeContent(
         val actualColumnsPerRow = remember(availableWidth, gridColumnMinSize, spacing) {
             val cols = ((availableWidth + spacing) / (gridColumnMinSize + spacing)).toInt()
             cols.coerceAtLeast(1)
+        }
+        val gridTileWidth = remember(availableWidth, actualColumnsPerRow, spacing) {
+            ((availableWidth - spacing * (actualColumnsPerRow - 1)) / actualColumnsPerRow).coerceAtLeast(1.dp)
         }
         val gridRowCount = if (posterCardStyle.width.value.toInt() <= 104) 2 else 3
 
@@ -816,6 +820,7 @@ fun GridHomeContent(
                             collectionTitle = gridItem.collectionTitle,
                             focusGlowEnabled = gridItem.focusGlowEnabled,
                             posterCardStyle = posterCardStyle,
+                            tileWidth = gridTileWidth,
                             focusRequester = focusRequesters.getOrPut(itemKey) { FocusRequester() },
                             onFocused = remember(itemKey) { { lastFocusedGridItemKey.value = itemKey; activeCwRowKey.value = null } },
                             onClick = remember(gridItem.collectionId, gridItem.folder.id) {
@@ -1011,6 +1016,7 @@ private fun GridCollectionFolderCard(
     collectionTitle: String,
     focusGlowEnabled: Boolean,
     posterCardStyle: PosterCardStyle,
+    tileWidth: androidx.compose.ui.unit.Dp,
     onClick: () -> Unit,
     focusRequester: FocusRequester? = null,
     onFocused: () -> Unit = {},
@@ -1019,8 +1025,8 @@ private fun GridCollectionFolderCard(
     val cardShape = RoundedCornerShape(posterCardStyle.cornerRadius)
     val cardDepthStyle = LocalCardDepthStyle.current
     var isFocused by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
     val activeImageUrl = collectionFolderCardImageUrl(folder, isFocused)
-    val coverRequest = rememberCollectionFolderCover(activeImageUrl)
     val loadedCover = remember(activeImageUrl) { mutableStateOf<Image?>(null) }
     val cardGlow = rememberArtworkBackedCardGlow(
         cover = loadedCover.value,
@@ -1033,6 +1039,11 @@ private fun GridCollectionFolderCard(
         PosterShape.SQUARE -> 1f
         PosterShape.POSTER -> posterCardStyle.aspectRatio
     }
+    val widthPx = remember(density, tileWidth) { with(density) { tileWidth.roundToPx() }.coerceAtLeast(1) }
+    val heightPx = remember(density, tileWidth, folderAspectRatio) {
+        with(density) { (tileWidth / folderAspectRatio).roundToPx() }.coerceAtLeast(1)
+    }
+    val coverRequest = rememberCollectionFolderCover(activeImageUrl, widthPx, heightPx)
     Card(
         onClick = onClick,
         modifier = modifier
@@ -1092,6 +1103,14 @@ private fun GridCollectionFolderCard(
             // GIF overlay: show on top of cover image or emoji, visible only once loaded
             val focusGifUrl = if (isFocused && folder.focusGifEnabled) folder.focusGifUrl else null
             if (!focusGifUrl.isNullOrBlank()) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                val gifModel = remember(context, focusGifUrl, widthPx, heightPx) {
+                    coil3.request.ImageRequest.Builder(context)
+                        .data(focusGifUrl)
+                        .memoryCacheKey("${focusGifUrl}_${widthPx}x${heightPx}")
+                        .size(width = widthPx, height = heightPx)
+                        .build()
+                }
                 var gifLoaded by remember(focusGifUrl) { mutableStateOf(false) }
                 val gifAlpha by animateFloatAsState(
                     targetValue = if (gifLoaded) 1f else 0f,
@@ -1099,7 +1118,7 @@ private fun GridCollectionFolderCard(
                     label = "gifFadeIn"
                 )
                 AsyncImage(
-                    model = focusGifUrl,
+                    model = gifModel,
                     contentDescription = null,
                     modifier = Modifier
                         .fillMaxSize()

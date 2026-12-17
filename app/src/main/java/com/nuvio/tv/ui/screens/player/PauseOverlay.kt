@@ -46,6 +46,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import com.nuvio.tv.domain.model.MetaCastMember
 import android.text.format.DateFormat
 import java.util.Date
@@ -174,13 +175,20 @@ private fun PauseMetadataView(
 
             if (!logo.isNullOrBlank()) {
                 var logoFailed by remember(logo) { mutableStateOf(false) }
+                val context = LocalContext.current
+                val density = LocalDensity.current
+                val logoHeightPx = remember(density) { with(density) { 96.dp.roundToPx() }.coerceAtLeast(1) }
+                val logoRequest = remember(context, logo, logoHeightPx) {
+                    ImageRequest.Builder(context)
+                        .data(logo)
+                        .memoryCacheKey("${logo}_${logoHeightPx}")
+                        .crossfade(true)
+                        .size(coil3.size.Dimension.Undefined, coil3.size.Dimension(logoHeightPx))
+                        .build()
+                }
                 if (!logoFailed) {
                     AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(logo)
-                            .memoryCacheKey(logo)
-                            .crossfade(true)
-                            .build(),
+                        model = logoRequest,
                         contentDescription = title,
                         contentScale = ContentScale.Fit,
                         alignment = Alignment.BottomStart,
@@ -331,11 +339,19 @@ private fun CastDetailView(
             verticalAlignment = Alignment.Top
         ) {
             if (!member.photo.isNullOrBlank()) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
+                val context = LocalContext.current
+                val density = LocalDensity.current
+                val photoWidthPx = remember(density) { with(density) { 160.dp.roundToPx() }.coerceAtLeast(1) }
+                val photoHeightPx = remember(density) { with(density) { 240.dp.roundToPx() }.coerceAtLeast(1) }
+                val photoRequest = remember(context, member.photo, photoWidthPx, photoHeightPx) {
+                    ImageRequest.Builder(context)
                         .data(member.photo)
                         .crossfade(true)
-                        .build(),
+                        .size(width = photoWidthPx, height = photoHeightPx)
+                        .build()
+                }
+                AsyncImage(
+                    model = photoRequest,
                     contentDescription = member.name,
                     modifier = Modifier
                         .size(width = 160.dp, height = 240.dp)

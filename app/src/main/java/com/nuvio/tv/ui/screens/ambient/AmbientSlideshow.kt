@@ -82,6 +82,8 @@ fun AmbientSlideshow(
     val density = LocalDensity.current
     val screenWidthPx = with(density) { configuration.screenWidthDp.dp.roundToPx() }
     val screenHeightPx = with(density) { configuration.screenHeightDp.dp.roundToPx() }
+    val logoWidthPx = with(density) { 460.dp.roundToPx() }.coerceAtLeast(1)
+    val logoHeightPx = with(density) { 150.dp.roundToPx() }.coerceAtLeast(1)
     val titleOffsetPx = with(density) { 18.dp.toPx() }
     val genresOffsetPx = with(density) { 12.dp.toPx() }
 
@@ -108,13 +110,13 @@ fun AmbientSlideshow(
                     continue
                 }
                 val loaded = (pending ?: async {
-                    loadSlide(context, available[index % available.size], screenWidthPx, screenHeightPx)
+                    loadSlide(context, available[index % available.size], screenWidthPx, screenHeightPx, logoWidthPx, logoHeightPx)
                 }).await()
                 index += 1
                 val upcoming = latestSlides
                 pending = upcoming.takeIf { it.isNotEmpty() }?.let { list ->
                     val next = list[index % list.size]
-                    async { loadSlide(context, next, screenWidthPx, screenHeightPx) }
+                    async { loadSlide(context, next, screenWidthPx, screenHeightPx, logoWidthPx, logoHeightPx) }
                 }
                 if (loaded == null) {
                     misses += 1
@@ -234,9 +236,11 @@ private suspend fun loadSlide(
     context: Context,
     slide: AmbientSlide,
     widthPx: Int,
-    heightPx: Int
+    heightPx: Int,
+    logoWidthPx: Int,
+    logoHeightPx: Int
 ): LoadedSlide? = coroutineScope {
-    val logo = slide.logoUrl?.let { url -> async { loadBitmap(context, url, null) } }
+    val logo = slide.logoUrl?.let { url -> async { loadBitmap(context, url, logoWidthPx to logoHeightPx) } }
     val backdrop = loadBitmap(context, slide.backdropUrl, widthPx to heightPx) ?: run {
         logo?.cancel()
         return@coroutineScope null
