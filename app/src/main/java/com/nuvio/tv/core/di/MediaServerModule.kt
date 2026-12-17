@@ -24,6 +24,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 
 @Module
@@ -34,9 +36,13 @@ object MediaServerModule {
     fun repository(
         persistence: AndroidServerPersistence,
         identity: SyncClientIdentity,
-        profileDataStore: ProfileDataStore
+        profileDataStore: ProfileDataStore,
+        dispatcher: Dispatcher,
+        connectionPool: ConnectionPool
     ): ServerRepository {
         val http = OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(connectionPool)
             .socketFactory(NoDelaySocketFactory)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)

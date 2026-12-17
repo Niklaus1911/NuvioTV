@@ -36,6 +36,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import okhttp3.Cache
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
@@ -92,6 +94,14 @@ object NetworkModule {
 
     @Provides
     @Singleton
+    fun provideSharedOkHttpDispatcher(): Dispatcher = Dispatcher()
+
+    @Provides
+    @Singleton
+    fun provideSharedOkHttpConnectionPool(): ConnectionPool = ConnectionPool()
+
+    @Provides
+    @Singleton
     fun provideMoshi(): Moshi = Moshi.Builder()
         .add(KotlinJsonAdapterFactory())
         .build()
@@ -99,8 +109,14 @@ object NetworkModule {
     /** Validating client for fixed first-party endpoints. Addon URLs use `addonPermissive`. */
     @Provides
     @Singleton
-    fun provideOkHttpClient(@ApplicationContext context: Context): OkHttpClient {
+    fun provideOkHttpClient(
+        @ApplicationContext context: Context,
+        dispatcher: Dispatcher,
+        connectionPool: ConnectionPool
+    ): OkHttpClient {
         return OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(connectionPool)
             .dns(IPv4FirstDns())
             .socketFactory(NoDelaySocketFactory)
             // Keep separate from the old trust-all cache. Cached responses bypass a new TLS handshake.
@@ -165,7 +181,12 @@ object NetworkModule {
     @Provides
     @Singleton
     @Named("customServerAuth")
-    fun provideCustomServerAuthHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    fun provideCustomServerAuthHttpClient(
+        dispatcher: Dispatcher,
+        connectionPool: ConnectionPool
+    ): OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(dispatcher)
+        .connectionPool(connectionPool)
         .dns(IPv4FirstDns())
         .socketFactory(NoDelaySocketFactory)
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -187,8 +208,13 @@ object NetworkModule {
     @Provides
     @Singleton
     @Named("directDebrid")
-    fun provideDirectDebridOkHttpClient(): OkHttpClient =
+    fun provideDirectDebridOkHttpClient(
+        dispatcher: Dispatcher,
+        connectionPool: ConnectionPool
+    ): OkHttpClient =
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(connectionPool)
             .dns(IPv4FirstDns())
             .socketFactory(NoDelaySocketFactory)
             .connectTimeout(30, TimeUnit.SECONDS)
@@ -207,7 +233,12 @@ object NetworkModule {
     @Provides
     @Singleton
     @Named("simkl")
-    fun provideSimklOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    fun provideSimklOkHttpClient(
+        dispatcher: Dispatcher,
+        connectionPool: ConnectionPool
+    ): OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(dispatcher)
+        .connectionPool(connectionPool)
         .dns(IPv4FirstDns())
         .socketFactory(NoDelaySocketFactory)
         .connectTimeout(30, TimeUnit.SECONDS)

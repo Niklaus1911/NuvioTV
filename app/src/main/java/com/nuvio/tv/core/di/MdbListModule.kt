@@ -27,6 +27,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 
 @Module
@@ -52,9 +54,15 @@ object MdbListModule {
 
     @Provides
     @Singleton
-    fun http(configuration: MdbListConfiguration): MdbListHttpClient = MdbListHttpClient(
+    fun http(
+        configuration: MdbListConfiguration,
+        dispatcher: Dispatcher,
+        connectionPool: ConnectionPool
+    ): MdbListHttpClient = MdbListHttpClient(
         OkHttpMdbListEngine(
             OkHttpClient.Builder()
+                .dispatcher(dispatcher)
+                .connectionPool(connectionPool)
                 .socketFactory(NoDelaySocketFactory)
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
