@@ -81,15 +81,118 @@ private const val TAG = "StreamScreenViewModel"
 private const val DIRECT_AUTOPLAY_HARD_TIMEOUT_MS = 60_000L
 private const val STREAM_FILTER_PAGE_SIZE = 100
 
-private data class StreamPresentationResult(
+internal data class StreamPresentationResult(
     val mergedAddonStreams: List<AddonStreams>,
     val allStreams: List<Stream>,
     val availableAddons: List<String>,
     val currentFilter: String?,
     val fullFiltered: List<Stream>,
-    val paginatedStreams: List<Stream>,
     val selectedAutoPlayStream: Stream?
 )
+
+internal data class CommittedStreamPresentation(
+    val addonStreams: List<AddonStreams>,
+    val allStreams: List<Stream>,
+    val currentFilter: String?,
+    val fullFiltered: List<Stream>,
+    val paginatedStreams: List<Stream>,
+    val effectiveAutoPlayStream: Stream?
+)
+
+internal fun applyBadgedStreams(
+    addonStreams: List<AddonStreams>,
+    badgedByKey: Map<String, Stream>
+): List<AddonStreams> {
+    if (badgedByKey.isEmpty()) return addonStreams
+    return addonStreams.map { group ->
+        if (group.streams.none { it.badgeMergeKey() in badgedByKey }) {
+            group
+        } else {
+            group.copy(
+                streams = group.streams.map { stream ->
+                    badgedByKey[stream.badgeMergeKey()] ?: stream
+                }
+            )
+        }
+    }
+}
+
+internal fun mergeExistingBadges(
+    addonStreams: List<AddonStreams>,
+    existingBadgedStreams: Map<String, Stream>
+): List<AddonStreams> {
+    if (existingBadgedStreams.isEmpty()) return addonStreams
+    return addonStreams.map { group ->
+        val needsMerge = group.streams.any { stream ->
+            stream.badges.isEmpty() && existingBadgedStreams.containsKey(stream.badgeMergeKey())
+        }
+        if (!needsMerge) {
+            group
+        } else {
+            group.copy(
+                streams = group.streams.map { stream ->
+                    val existing = existingBadgedStreams[stream.badgeMergeKey()]
+                    if (existing != null && stream.badges.isEmpty()) {
+                        stream.copy(badges = existing.badges)
+                    } else {
+                        stream
+                    }
+                }
+            )
+        }
+    }
+}
+
+internal fun reconcilePresentationCommit(
+    currentState: StreamScreenUiState,
+    presentation: StreamPresentationResult,
+    snapshotBadgedStreams: Map<String, Stream>,
+    autoPlayAllowed: Boolean,
+    groupStreams: (List<Stream>) -> List<Stream>,
+    pageSize: Int = STREAM_FILTER_PAGE_SIZE
+): CommittedStreamPresentation {
+    val latestBadges = currentState.allStreams
+        .asSequence()
+        .filter { it.badges.isNotEmpty() }
+        .associateBy { it.badgeMergeKey() }
+    val hasNewBadges = latestBadges.any { (key, stream) ->
+        snapshotBadgedStreams[key]?.badges != stream.badges
+    }
+    val finalAddonStreams = if (hasNewBadges) {
+        mergeExistingBadges(presentation.mergedAddonStreams, latestBadges)
+    } else {
+        presentation.mergedAddonStreams
+    }
+    val finalAllStreams = if (hasNewBadges) {
+        finalAddonStreams.flattenInSearchOrder()
+    } else {
+        presentation.allStreams
+    }
+    val currentFilter = currentState.selectedAddonFilter?.takeIf { it in presentation.availableAddons }
+    val finalFullFiltered = if (!hasNewBadges && currentFilter == presentation.currentFilter) {
+        presentation.fullFiltered
+    } else {
+        groupStreams(
+            if (currentFilter == null) finalAllStreams
+            else finalAllStreams.filter { it.addonGroupName == currentFilter }
+        )
+    }
+    val isFirstLoad = currentState.filteredStreams.isEmpty()
+    val finalPaginated = if (isFirstLoad && finalFullFiltered.size > pageSize) {
+        finalFullFiltered.subList(0, pageSize)
+    } else {
+        finalFullFiltered
+    }
+    val effectiveAutoPlayStream = if (autoPlayAllowed) presentation.selectedAutoPlayStream else null
+    return CommittedStreamPresentation(
+        addonStreams = finalAddonStreams,
+        allStreams = finalAllStreams,
+        currentFilter = currentFilter,
+        fullFiltered = finalFullFiltered,
+        paginatedStreams = finalPaginated,
+        effectiveAutoPlayStream = effectiveAutoPlayStream
+    )
+}
 
 @HiltViewModel
 class StreamScreenViewModel @Inject constructor(
@@ -275,17 +378,7 @@ class StreamScreenViewModel @Inject constructor(
                 }
                 ensureActive()
                 updateUiStateIfChanged { state ->
-                    val updatedAddonStreams = state.addonStreams.map { group ->
-                        if (group.streams.none { it.badgeMergeKey() in badgedByKey }) {
-                            group
-                        } else {
-                            group.copy(
-                                streams = group.streams.map { stream ->
-                                    badgedByKey[stream.badgeMergeKey()] ?: stream
-                                }
-                            )
-                        }
-                    }
+                    val updatedAddonStreams = applyBadgedStreams(state.addonStreams, badgedByKey)
                     val updatedAllStreams = updatedAddonStreams.flattenInSearchOrder()
                     val currentFilter = state.selectedAddonFilter
                     val fullFiltered = groupStreamsByProvider(if (currentFilter == null) {
@@ -636,22 +729,7 @@ class StreamScreenViewModel @Inject constructor(
 
                     // Preserve badges already computed by prior badge jobs so they
                     // don't vanish when repository emits fresh (badge-less) streams.
-                    val mergedAddonStreams = if (existingBadgedStreams.isEmpty()) {
-                        orderedAddonStreams
-                    } else {
-                        orderedAddonStreams.map { group ->
-                            group.copy(
-                                streams = group.streams.map { stream ->
-                                    val existing = existingBadgedStreams[stream.badgeMergeKey()]
-                                    if (existing != null && stream.badges.isEmpty()) {
-                                        stream.copy(badges = existing.badges)
-                                    } else {
-                                        stream
-                                    }
-                                }
-                            )
-                        }
-                    }
+                    val mergedAddonStreams = mergeExistingBadges(orderedAddonStreams, existingBadgedStreams)
 
                     val allStreams = mergedAddonStreams.flattenInSearchOrder()
                     val availableAddons = mergedAddonStreams.map { it.addonName }
@@ -733,51 +811,52 @@ class StreamScreenViewModel @Inject constructor(
                         if (currentFilter == null) allStreams
                         else allStreams.filter { it.addonGroupName == currentFilter }
                     )
-                    val isFirstLoad = stateSnapshot.filteredStreams.isEmpty()
-                    val paginatedStreams = if (isFirstLoad && fullFiltered.size > STREAM_FILTER_PAGE_SIZE) {
-                        fullFiltered.subList(0, STREAM_FILTER_PAGE_SIZE)
-                    } else {
-                        fullFiltered
-                    }
                     StreamPresentationResult(
                         mergedAddonStreams = mergedAddonStreams,
                         allStreams = allStreams,
                         availableAddons = availableAddons,
                         currentFilter = currentFilter,
                         fullFiltered = fullFiltered,
-                        paginatedStreams = paginatedStreams,
                         selectedAutoPlayStream = selectedAutoPlayStream
                     )
                 }
 
-                if (presentation.selectedAutoPlayStream != null) {
+                val autoPlayAllowed = !autoPlayHandledForSession && !resolvedAutoPlayTarget
+                if (autoPlayAllowed && presentation.selectedAutoPlayStream != null) {
                     resolvedAutoPlayTarget = true
                 }
-                streamFilterFullList = presentation.fullFiltered
-                // Results-page only: no extra search, delay, or request from details.
-                prefetchTopUsenet(presentation.allStreams)
-                updateUiStateIfChanged {
-                    it.copy(
+                var committedPresentation: CommittedStreamPresentation? = null
+                updateUiStateIfChanged { state ->
+                    val committed = reconcilePresentationCommit(
+                        currentState = state,
+                        presentation = presentation,
+                        snapshotBadgedStreams = existingBadgedStreams,
+                        autoPlayAllowed = autoPlayAllowed,
+                        groupStreams = ::groupStreamsByProvider
+                    )
+                    committedPresentation = committed
+                    streamFilterFullList = committed.fullFiltered
+                    state.copy(
                         isLoading = false,
-                        addonStreams = presentation.mergedAddonStreams,
-                        allStreams = presentation.allStreams,
-                        filteredStreams = presentation.paginatedStreams,
-                        selectedAddonFilter = presentation.currentFilter,
+                        addonStreams = committed.addonStreams,
+                        allStreams = committed.allStreams,
+                        filteredStreams = committed.paginatedStreams,
+                        selectedAddonFilter = committed.currentFilter,
                         availableAddons = presentation.availableAddons,
                         sourceChips = mergeSourceChipStatuses(
-                            existing = it.sourceChips,
-                            succeededNames = presentation.mergedAddonStreams.map { group -> group.addonName }
+                            existing = state.sourceChips,
+                            succeededNames = committed.addonStreams.map { group -> group.addonName }
                         ),
                         // Preserve an already-resolved stream: the post-collect
                         // "isAllLoaded=true" pass re-runs the selector with
                         // shouldAutoSelect=false once a target is resolved, and
                         // would otherwise clobber the real pick with null before
                         // Compose observes it.
-                        autoPlayStream = presentation.selectedAutoPlayStream ?: it.autoPlayStream,
+                        autoPlayStream = committed.effectiveAutoPlayStream ?: state.autoPlayStream,
                         error = null,
                         // A Usenet release (a reused one) still opening behind the overlay: the
                         // list must not show, or a press on it would open another source over it.
-                        showDirectAutoPlayOverlay = if (directAutoPlayFlowEnabledForSession || it.autoPlayPlaybackInfo != null ||
+                        showDirectAutoPlayOverlay = if (directAutoPlayFlowEnabledForSession || state.autoPlayPlaybackInfo != null ||
                             streamResolutionJob?.isActive == true) {
                             true
                         } else {
@@ -785,7 +864,10 @@ class StreamScreenViewModel @Inject constructor(
                         }
                     )
                 }
-                scheduleStreamBadgePresentation(presentation.mergedAddonStreams)
+                val committed = committedPresentation
+                // Results-page only: no extra search, delay, or request from details.
+                prefetchTopUsenet(committed?.allStreams ?: presentation.allStreams)
+                scheduleStreamBadgePresentation(committed?.addonStreams ?: presentation.mergedAddonStreams)
             }
 
             if (shouldAttemptEmbeddedMetaStreamLookup()) {
@@ -2518,7 +2600,7 @@ class StreamScreenViewModel @Inject constructor(
 
 }
 
-private fun Stream.badgeMergeKey(): String {
+internal fun Stream.badgeMergeKey(): String {
     infoHash?.lowercase()?.let { hash -> return "$addonName|$hash:${fileIdx ?: ""}" }
     // Use the playable URL as primary key - but for streams without a playable URL
     // (e.g. statistic/informational entries that only have externalUrl), fall back
