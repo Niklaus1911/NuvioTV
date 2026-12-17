@@ -712,7 +712,7 @@ class FolderDetailViewModel @Inject constructor(
                                 meta = meta, fallbackItemId = item.id, fallbackItemType = item.apiType
                             )
                             if (result != null) {
-                                val enrichedItem = updateItemInTabs(item.id) { current ->
+                                updateItemInTabs(item.id) { current ->
                                     current.copy(
                                         mdbListRatings = result.ratings,
                                         mdbListRatingOrder = ratingOrder,
@@ -721,7 +721,11 @@ class FolderDetailViewModel @Inject constructor(
                                 }
                                 val existing = _enrichedPreviews.value[item.id]
                                 if (existing != null) {
-                                    enrichedItem?.let { publishEnrichedPreview(item.id, it) }
+                                    val enriched = _uiState.value.tabs
+                                        .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == item.id } }
+                                    if (enriched != null) {
+                                        publishEnrichedPreview(item.id, enriched)
+                                    }
                                 }
                             } else {
                                 mdbBatchNegativeIds.add(item.id)
@@ -1333,11 +1337,10 @@ class FolderDetailViewModel @Inject constructor(
             enrichedItemIds.add(item.id)
 
             // Apply TMDB enrichment if available.
-            var enrichedItem: MetaPreview? = null
             if (enrichment != null) {
                 val finalEnrichment = enrichment
 
-                enrichedItem = updateItemInTabs(item.id) { merged ->
+                updateItemInTabs(item.id) { merged ->
                     var result = merged
                 if (finalEnrichment != null) {
                     if (tmdbSettings.useBasicInfo) {
@@ -1413,14 +1416,14 @@ class FolderDetailViewModel @Inject constructor(
                         val meta = metaResult.data
                         if (artworkStillMissing) {
                             // Only apply artwork — TMDB already provided the rest.
-                            enrichedItem = updateItemInTabs(item.id) { merged ->
+                            updateItemInTabs(item.id) { merged ->
                                 merged.copy(
                                     background = meta.background?.takeIf { it.isNotBlank() } ?: merged.background,
                                     logo = meta.logo?.takeIf { it.isNotBlank() } ?: merged.logo
                                 )
                             }
                         } else {
-                            enrichedItem = updateItemInTabs(item.id) { merged ->
+                            updateItemInTabs(item.id) { merged ->
                                 merged.copy(
                                     name = meta.name.takeIf { it.isNotBlank() } ?: merged.name,
                                     description = meta.description?.takeIf { it.isNotBlank() } ?: merged.description,
@@ -1448,11 +1451,13 @@ class FolderDetailViewModel @Inject constructor(
             // Sync enriched tabs into followLayoutHomeState for FOLLOW_LAYOUT mode.
             if (_enrichingItemId.value == item.id) _enrichingItemId.value = null
             // Emit enriched preview for Modern expanded poster cards.
-            enrichedItem = enrichedItem ?: _uiState.value.tabs
-                .asSequence()
-                .mapNotNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == item.id } }
-                .firstOrNull()
-            enrichedItem?.let { publishEnrichedPreview(item.id, it) }
+            val enrichedItem = _uiState.value.tabs
+                .firstNotNullOfOrNull { tab ->
+                    tab.catalogRow?.items?.firstOrNull { it.id == item.id }
+                }
+            if (enrichedItem != null) {
+                publishEnrichedPreview(item.id, enrichedItem)
+            }
             enrichedItemIds.add(item.id)
             rebuildFollowLayoutState()
         }
@@ -1557,17 +1562,17 @@ class FolderDetailViewModel @Inject constructor(
 
     private fun publishEnrichedPreview(itemId: String, item: MetaPreview) {
         val withRatings = if (item.mdbListRatings == null) {
-            val existingPreview = _enrichedPreviews.value[itemId]
-            val existingRatings = existingPreview?.mdbListRatings
-            val tabItem = if (existingRatings == null) {
+            val existingRatings = _enrichedPreviews.value[itemId]?.mdbListRatings
+            val tabsRatings = if (existingRatings == null) {
                 _uiState.value.tabs
                     .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == itemId } }
+                    ?.mdbListRatings
             } else null
-            val ratings = existingRatings ?: tabItem?.mdbListRatings
+            val ratings = existingRatings ?: tabsRatings
             if (ratings != null) {
-                val order = existingPreview?.mdbListRatingOrder
-                    ?: (tabItem ?: _uiState.value.tabs
-                        .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == itemId } })
+                val order = _enrichedPreviews.value[itemId]?.mdbListRatingOrder
+                    ?: _uiState.value.tabs
+                        .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == itemId } }
                         ?.mdbListRatingOrder
                     ?: currentMdbListSettings?.enabledRatingOrder()
                     ?: com.nuvio.tv.domain.model.MDBListSettings.DEFAULT_RATING_ORDER
@@ -1581,27 +1586,22 @@ class FolderDetailViewModel @Inject constructor(
         _enrichedPreviews.update { it + (itemId to withRatings) }
     }
 
-    private fun updateItemInTabs(itemId: String, transform: (MetaPreview) -> MetaPreview): MetaPreview? {
-        var firstUpdatedItem: MetaPreview? = null
+    private fun updateItemInTabs(itemId: String, transform: (MetaPreview) -> MetaPreview) {
         _uiState.update { state ->
             var changed = false
-            var firstMatchInPass: MetaPreview? = null
             val updatedTabs = state.tabs.map { tab ->
                 val row = tab.catalogRow ?: return@map tab
                 val idx = row.items.indexOfFirst { it.id == itemId }
                 if (idx < 0) return@map tab
                 val merged = transform(row.items[idx])
-                if (firstMatchInPass == null) firstMatchInPass = merged
                 if (merged == row.items[idx]) return@map tab
                 changed = true
                 val items = row.items.toMutableList()
                 items[idx] = merged
                 tab.copy(catalogRow = row.copy(items = items))
             }
-            firstUpdatedItem = firstMatchInPass
             if (changed) state.copy(tabs = updatedTabs) else state
         }
-        return firstUpdatedItem
     }
 
     fun scrollToTop() {
@@ -1652,7 +1652,7 @@ class FolderDetailViewModel @Inject constructor(
                                 prefetchedExternalMetaIds.add(item.id)
                                 enrichedItemIds.add(item.id)
                             }
-                            val enrichedItem = updateItemInTabs(item.id) { merged ->
+                            updateItemInTabs(item.id) { merged ->
                                 var result = merged
                                 if (tmdbSettings.useBasicInfo) {
                                     val isModern = _uiState.value.homeLayout == HomeLayout.MODERN
@@ -1681,7 +1681,13 @@ class FolderDetailViewModel @Inject constructor(
                             // avoids flashing hero without logo.
                             val artworkWillFollow = !tmdbSettings.useArtwork && item.logo.isNullOrBlank() && externalMetaEnabled
                             if (!artworkWillFollow) {
-                                enrichedItem?.let { publishEnrichedPreview(item.id, it) }
+                                val enrichedItem = _uiState.value.tabs
+                                    .firstNotNullOfOrNull { tab ->
+                                        tab.catalogRow?.items?.firstOrNull { it.id == item.id }
+                                    }
+                                if (enrichedItem != null) {
+                                    publishEnrichedPreview(item.id, enrichedItem)
+                                }
                                 rebuildFollowLayoutState()
                             }
                             tmdbEnriched = true
@@ -1695,7 +1701,7 @@ class FolderDetailViewModel @Inject constructor(
                     if (result is com.nuvio.tv.core.network.NetworkResult.Success) {
                         enrichedItemIds.add(item.id)
                         val meta = result.data
-                        val enrichedItem = updateItemInTabs(item.id) { merged ->
+                        updateItemInTabs(item.id) { merged ->
                             merged.copy(
                                 name = meta.name.takeIf { it.isNotBlank() } ?: merged.name,
                                 description = meta.description?.takeIf { it.isNotBlank() } ?: merged.description,
@@ -1706,7 +1712,11 @@ class FolderDetailViewModel @Inject constructor(
                                 releaseInfo = meta.releaseInfo?.takeIf { it.isNotBlank() } ?: merged.releaseInfo
                             )
                         }
-                        enrichedItem?.let { publishEnrichedPreview(item.id, it) }
+                        val enrichedItem = _uiState.value.tabs
+                            .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == item.id } }
+                        if (enrichedItem != null) {
+                            publishEnrichedPreview(item.id, enrichedItem)
+                        }
                     } else if (result is com.nuvio.tv.core.network.NetworkResult.Error && result.code == com.nuvio.tv.core.network.NetworkResult.SOURCE_SUFFICIENT_CODE) {
                         enrichedItemIds.add(item.id)
                         val enrichedItem = _uiState.value.tabs
@@ -1725,13 +1735,19 @@ class FolderDetailViewModel @Inject constructor(
                         .first { it is com.nuvio.tv.core.network.NetworkResult.Success || it is com.nuvio.tv.core.network.NetworkResult.Error }
                     if (result is com.nuvio.tv.core.network.NetworkResult.Success) {
                         val meta = result.data
-                        val enrichedItem = updateItemInTabs(item.id) { merged ->
+                        updateItemInTabs(item.id) { merged ->
                             merged.copy(
                                 background = meta.background?.takeIf { it.isNotBlank() } ?: merged.background,
                                 logo = meta.logo?.takeIf { it.isNotBlank() } ?: merged.logo
                             )
                         }
-                        enrichedItem?.let { publishEnrichedPreview(item.id, it) }
+                        val enrichedItem = _uiState.value.tabs
+                            .firstNotNullOfOrNull { tab ->
+                                tab.catalogRow?.items?.firstOrNull { it.id == item.id }
+                            }
+                        if (enrichedItem != null) {
+                            publishEnrichedPreview(item.id, enrichedItem)
+                        }
                         enrichedItemIds.add(item.id)
                         rebuildFollowLayoutState()
                     } else if (result is com.nuvio.tv.core.network.NetworkResult.Error && result.code == com.nuvio.tv.core.network.NetworkResult.SOURCE_SUFFICIENT_CODE) {
