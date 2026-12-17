@@ -897,7 +897,6 @@ class LibraryViewModel @Inject constructor(
         val entry: LibraryEntry,
         val year: String?,
         val mediaCategory: String,
-        val normalizedGenres: List<String>,
         val titleKey: String
     )
 
@@ -938,7 +937,6 @@ class LibraryViewModel @Inject constructor(
                 entry = entry,
                 year = entry.extractYear(),
                 mediaCategory = (entry.mediaCategory ?: entry.type).trim().lowercase(Locale.ROOT),
-                normalizedGenres = entry.genres.map { it.lowercase(Locale.ROOT) },
                 titleKey = if (selectedSortOption == LibrarySortOption.TITLE_ASC ||
                     selectedSortOption == LibrarySortOption.TITLE_DESC
                 ) {
@@ -964,7 +962,7 @@ class LibraryViewModel @Inject constructor(
 
         val genreFiltered = if (selectedGenre != null) {
             typeFiltered.filter { item ->
-                item.normalizedGenres.any { it.equals(selectedGenre, ignoreCase = true) }
+                item.entry.genres.any { it.equals(selectedGenre, ignoreCase = true) }
             }
         } else {
             typeFiltered
@@ -1010,7 +1008,7 @@ class LibraryViewModel @Inject constructor(
 
         val itemsForYearCounts = if (selectedGenre != null) {
             typeFiltered.filter { item ->
-                item.normalizedGenres.any { it.equals(selectedGenre, ignoreCase = true) }
+                item.entry.genres.any { it.equals(selectedGenre, ignoreCase = true) }
             }
         } else {
             typeFiltered
@@ -1026,7 +1024,7 @@ class LibraryViewModel @Inject constructor(
 
         val itemsForTypeCounts = listFiltered.filter { item ->
             val genreMatch = selectedGenre == null ||
-                item.normalizedGenres.any { it.equals(selectedGenre, ignoreCase = true) }
+                item.entry.genres.any { it.equals(selectedGenre, ignoreCase = true) }
             val yearMatch = selectedYear == null || item.year == selectedYear
             genreMatch && yearMatch
         }

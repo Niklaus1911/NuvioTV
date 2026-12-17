@@ -8,31 +8,39 @@ import com.google.gson.Gson
 import com.nuvio.tv.TestPreferencesStore
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.domain.model.LibrarySyncKey
-import com.nuvio.tv.domain.model.SavedLibraryItem
 import com.nuvio.tv.domain.model.PosterShape
+import com.nuvio.tv.domain.model.SavedLibraryItem
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.take
-import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.async
-import kotlinx.coroutines.yield
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Rule
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryPreferencesTest {
-    @get:Rule
-    val mainDispatcher = com.nuvio.tv.MainDispatcherRule()
 
     @Test
-    fun `observeItems ignores unrelated preference edits`() = runTest {
+    fun `observeItems ignores unrelated preference edits`() = runBlocking {
         val store = TestPreferencesStore()
         val preferences = libraryPreferences(store)
-        assertEquals(emptyList<SavedLibraryItem>(), preferences.observeItems(1).first())
-        val nextEmission = async { preferences.observeItems(1).take(2).toList() }
+        val emissions = Channel<List<SavedLibraryItem>>(Channel.UNLIMITED)
+        val firstReceived = CompletableDeferred<Unit>()
+        val collector = launch {
+            preferences.observeItems(1).collect { items ->
+                emissions.send(items)
+                firstReceived.complete(Unit)
+            }
+        }
+
+        withTimeout(5_000) { firstReceived.await() }
+        assertEquals(emptyList<SavedLibraryItem>(), emissions.receive())
 
         store.edit { values ->
             values[stringPreferencesKey("library_sort_option")] = "title_asc"
@@ -41,38 +49,71 @@ class LibraryPreferencesTest {
             values[longPreferencesKey("library_delta_cursor")] = 42L
             values[longPreferencesKey("library_mutation_revision")] = 3L
         }
-        yield()
+        assertEquals("title_asc", preferences.sortOption.first())
+        delay(50)
+        assertTrue(emissions.tryReceive().isFailure)
 
-        assertEquals(false, nextEmission.isCompleted)
-        nextEmission.cancel()
+        val item = sampleItem("movie-after-unrelated")
+        store.edit { values ->
+            values[stringSetPreferencesKey("library_items")] = setOf(Gson().toJson(item))
+        }
+
+        assertEquals(listOf(item), withTimeout(5_000) { emissions.receive() })
+        assertTrue(emissions.tryReceive().isFailure)
+        collector.cancel()
     }
 
     @Test
-    fun `observeItems emits sanitized items when item or pending delete values change`() = runTest {
+    fun `observeItems emits sanitized items when item or pending keys change`() = runBlocking {
         val store = TestPreferencesStore()
         val preferences = libraryPreferences(store)
-        val item = SavedLibraryItem(
-            id = "movie-1", type = "movie", name = "Movie", poster = null,
-            posterShape = PosterShape.POSTER, background = null, description = null,
-            releaseInfo = null, imdbRating = null, genres = emptyList(), addonBaseUrl = null
-        )
-        assertEquals(emptyList<SavedLibraryItem>(), preferences.observeItems(1).first())
-        val itemEmissions = async { preferences.observeItems(1).take(2).toList() }
+        val item = sampleItem("movie-1")
+        val keyJson = Gson().toJson(LibrarySyncKey(contentId = item.id, contentType = item.type))
+
+        val emissions = Channel<List<SavedLibraryItem>>(Channel.UNLIMITED)
+        val firstReceived = CompletableDeferred<Unit>()
+        val collector = launch {
+            preferences.observeItems(1).collect { items ->
+                emissions.send(items)
+                firstReceived.complete(Unit)
+            }
+        }
+
+        withTimeout(5_000) { firstReceived.await() }
+        assertEquals(emptyList<SavedLibraryItem>(), emissions.receive())
 
         store.edit { values ->
             values[stringSetPreferencesKey("library_items")] = setOf(Gson().toJson(item))
         }
-        assertEquals(listOf(emptyList(), listOf(item)), itemEmissions.await())
+        assertEquals(listOf(item), withTimeout(5_000) { emissions.receive() })
 
-        val deleteEmission = async { preferences.observeItems(1).take(2).toList() }
         store.edit { values ->
-            values[stringSetPreferencesKey("library_pending_deletes")] = setOf(
-                Gson().toJson(LibrarySyncKey(contentId = item.id, contentType = item.type))
-            )
+            values[stringSetPreferencesKey("library_pending_deletes")] = setOf(keyJson)
         }
-        assertEquals(listOf(item), deleteEmission.await().first())
-        assertEquals(emptyList<SavedLibraryItem>(), preferences.observeItems(1).first())
+        assertEquals(emptyList<SavedLibraryItem>(), withTimeout(5_000) { emissions.receive() })
+
+        // Pending upsert overrides a matching pending delete during sanitization.
+        store.edit { values ->
+            values[stringSetPreferencesKey("library_pending_upserts")] = setOf(keyJson)
+        }
+        assertEquals(listOf(item), withTimeout(5_000) { emissions.receive() })
+        assertEquals(listOf(item), preferences.observeItems(1).first())
+        collector.cancel()
     }
+
+    private fun sampleItem(id: String) = SavedLibraryItem(
+        id = id,
+        type = "movie",
+        name = "Movie $id",
+        poster = null,
+        posterShape = PosterShape.POSTER,
+        background = null,
+        description = null,
+        releaseInfo = null,
+        imdbRating = null,
+        genres = emptyList(),
+        addonBaseUrl = null
+    )
 
     private fun libraryPreferences(store: TestPreferencesStore): LibraryPreferences {
         val factory = mockk<ProfileDataStoreFactory>()

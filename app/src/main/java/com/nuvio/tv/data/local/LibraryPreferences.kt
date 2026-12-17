@@ -64,13 +64,18 @@ class LibraryPreferences @Inject constructor(
     fun observeItems(profileId: Int): Flow<List<SavedLibraryItem>> =
         factory.get(profileId, FEATURE).data
             .map { preferences ->
-                preferences[libraryItemsKey].orEmpty() to preferences[pendingDeleteKeysKey].orEmpty()
+                Triple(
+                    preferences[libraryItemsKey].orEmpty(),
+                    preferences[pendingUpsertKeysKey].orEmpty(),
+                    preferences[pendingDeleteKeysKey].orEmpty()
+                )
             }
             .distinctUntilChanged()
-            .map { (itemJson, pendingDeleteJson) ->
+            .map { (itemJson, pendingUpsertJson, pendingDeleteJson) ->
                 LibrarySyncReducer.sanitize(
                     LibrarySyncState(
                         items = decodeSet(itemJson, SavedLibraryItem::class.java),
+                        pendingUpsertKeys = decodeSet(pendingUpsertJson, LibrarySyncKey::class.java),
                         pendingDeleteKeys = decodeSet(pendingDeleteJson, LibrarySyncKey::class.java)
                     )
                 ).items
