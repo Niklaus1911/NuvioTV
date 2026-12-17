@@ -54,7 +54,7 @@ import retrofit2.Response
 
 class StreamRepositoryPluginIsolationTest {
     @Test
-    fun `slow debrid availability does not block a faster addon`() = runBlocking {
+    fun `debrid checks overlap while results retain addon arrival order`() = runBlocking {
         val slow = compatibleAddon(
             name = "Slow Addon",
             id = "slow-addon",
@@ -91,20 +91,23 @@ class StreamRepositoryPluginIsolationTest {
             firstArg()
         }
 
-        try {
-            val firstSuccess = withTimeout(5_000) {
-                harness.repository.getStreamsFromAllAddons("movie", "tt123", null, null)
-                    .first { result ->
-                        result is NetworkResult.Success && result.data.any { it.addonName == "Fast Addon" }
-                    }
-            }
-
-            assertTrue(slowAvailabilityStarted.isCompleted)
-            assertTrue((firstSuccess as NetworkResult.Success).data.none { it.addonName == "Slow Addon" })
-        } finally {
+        coEvery {
+            harness.availability.markChecking(match { it.single().addonName == "Fast Addon" })
+        } coAnswers {
             releaseSlowAvailability.complete(Unit)
+            firstArg()
         }
-        Unit
+
+        // Sequential checks would deadlock. The fast addon can unblock the first
+        // check, but must not take its place as the first autoplay candidate.
+        val results = withTimeout(5_000) {
+            harness.repository.getStreamsFromAllAddons("movie", "tt123", null, null).toList()
+        }
+        val snapshots = results.mapNotNull { result ->
+            if (result is NetworkResult.Success) result.data.map { it.addonName } else null
+        }
+        assertEquals(listOf("Slow Addon"), snapshots.first())
+        assertEquals(listOf("Slow Addon", "Fast Addon"), snapshots.last())
     }
 
     @Test
@@ -466,8 +469,9 @@ class StreamRepositoryPluginIsolationTest {
         every { presentation.apply(any(), any<DebridSettings>(), any(), any()) } answers {
             firstArg<List<AddonStreams>>()
         }
-        val availability = mockk<LocalDebridAvailabilityService>()
-        every { availability.newSession(any()) } returns null
+        val availability = mockk<LocalDebridAvailabilityService.Session>()
+        val availabilityService = mockk<LocalDebridAvailabilityService>()
+        every { availabilityService.newSession(any()) } returns availability
         coEvery { availability.markChecking(any()) } coAnswers {
             firstArg<List<AddonStreams>>()
         }
@@ -485,7 +489,7 @@ class StreamRepositoryPluginIsolationTest {
                 debridSettingsDataStore = debridSettingsDataStore,
                 tmdbService = tmdbService,
                 debridStreamPresentation = presentation,
-                localDebridAvailabilityService = availability,
+                localDebridAvailabilityService = availabilityService,
                 usenetSourceSettings = mockk<UsenetSourceSettings> {
                     every { read(any()) } answers { sources.value }
                 },
@@ -554,6 +558,6 @@ class StreamRepositoryPluginIsolationTest {
         val tmdbService: TmdbService,
         val addonRepository: AddonRepository,
         val pluginManager: PluginManager,
-        val availability: LocalDebridAvailabilityService
+        val availability: LocalDebridAvailabilityService.Session
     )
 }

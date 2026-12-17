@@ -85,7 +85,7 @@ class LocalDebridAvailabilityServiceTest {
             }
         }
         val service = service(localDebridService)
-        val session = service.newSession(this)!!
+        val session = service.newSession(this)
 
         val results = coroutineScope {
             listOf("Addon A", "Addon B", "Addon C").map { addonName ->
@@ -119,8 +119,8 @@ class LocalDebridAvailabilityServiceTest {
         val service = service(localDebridService)
         val group = group(listOf(stream(infoHash = "ABC123")))
 
-        service.newSession(this)!!.annotateCachedAvailability(listOf(group))
-        service.newSession(this)!!.annotateCachedAvailability(listOf(group))
+        service.newSession(this).annotateCachedAvailability(listOf(group))
+        service.newSession(this).annotateCachedAvailability(listOf(group))
 
         coVerify(exactly = 2) { localDebridService.checkCached(any(), listOf("abc123")) }
     }
@@ -131,11 +131,29 @@ class LocalDebridAvailabilityServiceTest {
         coEvery { localDebridService.checkCached(any(), any()) } throws IllegalStateException("boom")
         val service = service(localDebridService)
 
-        val result = service.newSession(this)!!.annotateCachedAvailability(
+        val result = service.newSession(this).annotateCachedAvailability(
             listOf(group(listOf(stream(infoHash = "ABC123"))))
         )
 
         assertEquals(StreamDebridCacheState.UNKNOWN, result.single().streams.single().debridCacheStatus?.state)
+    }
+
+    @Test
+    fun `a later addon retries an unknown lookup in the same session`() = runTest {
+        val provider = mockk<LocalDebridService>()
+        var attempts = 0
+        coEvery { provider.checkCached(any(), listOf("abc123")) } coAnswers {
+            if (++attempts == 1) null else mapOf("abc123" to LocalDebridCachedItem("cached.mkv", 123L))
+        }
+        val session = service(provider).newSession(this)
+        suspend fun lookup(name: String) = session.annotateCachedAvailability(
+            listOf(group(name, listOf(stream(infoHash = "ABC123"))))
+        ).single().streams.single().debridCacheStatus?.state
+
+        assertEquals(StreamDebridCacheState.UNKNOWN, lookup("A"))
+        assertEquals(StreamDebridCacheState.CACHED, lookup("B"))
+        assertEquals(StreamDebridCacheState.CACHED, lookup("C"))
+        assertEquals(2, attempts)
     }
 
     private fun service(

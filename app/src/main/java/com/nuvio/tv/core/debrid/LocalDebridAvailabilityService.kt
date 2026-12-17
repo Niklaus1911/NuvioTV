@@ -11,7 +11,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -20,12 +19,12 @@ class LocalDebridAvailabilityService @Inject constructor(
     private val dataStore: DebridSettingsDataStore,
     private val localDebridService: LocalDebridService
 ) {
-    fun newSession(scope: CoroutineScope): Session? = Session(scope)
+    fun newSession(scope: CoroutineScope): Session = Session(scope)
 
     inner class Session internal constructor(
         private val scope: CoroutineScope
     ) {
-        private val lookups = ConcurrentHashMap<LookupKey, Deferred<LookupResult>>()
+        private val lookups = mutableMapOf<LookupKey, Deferred<LookupResult>>()
 
         suspend fun markChecking(groups: List<AddonStreams>): List<AddonStreams> =
             this@LocalDebridAvailabilityService.markChecking(groups)
@@ -42,51 +41,43 @@ class LocalDebridAvailabilityService @Inject constructor(
 
             val pending = LinkedHashMap<String, Deferred<LookupResult>>(hashes.size)
             val missing = mutableListOf<Pair<String, CompletableDeferred<LookupResult>>>()
-            for (hash in hashes) {
-                val key = LookupKey(account.provider.id, account.apiKey, hash)
-                val fresh = CompletableDeferred<LookupResult>()
-                val prior = lookups.putIfAbsent(key, fresh)
-                if (prior != null) {
-                    pending[hash] = prior
-                } else {
-                    pending[hash] = fresh
-                    missing += hash to fresh
+            // Claim a whole batch together so identical concurrent lists share one call.
+            synchronized(lookups) {
+                for (hash in hashes) {
+                    val key = LookupKey(account.provider.id, account.apiKey, hash)
+                    pending[hash] = lookups.getOrPut(key) {
+                        CompletableDeferred<LookupResult>().also { missing += hash to it }
+                    }
                 }
             }
 
             if (missing.isNotEmpty()) {
                 val batchJob = scope.launch {
-                    val missingHashes = missing.map { it.first }
-                    try {
-                        val batchResult = localDebridService.checkCached(account, missingHashes)
-                        for ((hash, deferred) in missing) {
-                            val resolved = if (batchResult == null) {
-                                LookupResult.Unknown
-                            } else {
-                                batchResult[hash]?.let(LookupResult::Cached) ?: LookupResult.NotCached
-                            }
-                            deferred.complete(resolved)
-                        }
+                    val result = try {
+                        localDebridService.checkCached(account, missing.map { it.first })
                     } catch (error: CancellationException) {
-                        for ((_, deferred) in missing) {
-                            deferred.cancel(error)
-                        }
                         throw error
                     } catch (_: Exception) {
-                        for ((_, deferred) in missing) {
-                            deferred.complete(LookupResult.Unknown)
+                        null
+                    }
+                    if (result != null) {
+                        for ((hash, deferred) in missing) {
+                            deferred.complete(result[hash]?.let(LookupResult::Cached) ?: LookupResult.NotCached)
                         }
                     }
                 }
+                // Also runs when the scope was cancelled before launch. Only successful
+                // answers belong in the session cache. A later addon can retry failures.
                 batchJob.invokeOnCompletion { cause ->
-                    for ((_, deferred) in missing) {
-                        if (!deferred.isCompleted) {
-                            if (cause is CancellationException) {
-                                deferred.cancel(cause)
-                            } else {
-                                deferred.complete(LookupResult.Unknown)
-                            }
+                    val unresolved = missing.filterNot { it.second.isCompleted }
+                    synchronized(lookups) {
+                        for ((hash, _) in unresolved) {
+                            lookups.remove(LookupKey(account.provider.id, account.apiKey, hash))
                         }
+                    }
+                    for ((_, deferred) in unresolved) {
+                        if (cause is CancellationException) deferred.cancel(cause)
+                        else deferred.complete(LookupResult.Unknown)
                     }
                 }
             }
