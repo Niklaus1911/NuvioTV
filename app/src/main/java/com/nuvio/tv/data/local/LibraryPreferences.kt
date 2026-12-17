@@ -21,9 +21,12 @@ import com.nuvio.tv.domain.model.LibrarySyncReducer
 import com.nuvio.tv.domain.model.LibrarySyncState
 import com.nuvio.tv.domain.model.SavedLibraryItem
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,18 +53,29 @@ class LibraryPreferences @Inject constructor(
         factory.get(profileId, FEATURE)
 
     val sortOption: Flow<String?> = profileManager.activeProfileId.flatMapLatest { profileId ->
-        factory.get(profileId, FEATURE).data.map { preferences ->
-            preferences[sortOptionKey]
-        }
+        factory.get(profileId, FEATURE).data
+            .map { preferences -> preferences[sortOptionKey] }
+            .distinctUntilChanged()
     }
 
     val libraryItems: Flow<List<SavedLibraryItem>> =
         profileManager.activeProfileId.flatMapLatest(::observeItems)
 
     fun observeItems(profileId: Int): Flow<List<SavedLibraryItem>> =
-        factory.get(profileId, FEATURE).data.map { preferences ->
-            preferences.toLibrarySyncState().items
-        }
+        factory.get(profileId, FEATURE).data
+            .map { preferences ->
+                preferences[libraryItemsKey].orEmpty() to preferences[pendingDeleteKeysKey].orEmpty()
+            }
+            .distinctUntilChanged()
+            .map { (itemJson, pendingDeleteJson) ->
+                LibrarySyncReducer.sanitize(
+                    LibrarySyncState(
+                        items = decodeSet(itemJson, SavedLibraryItem::class.java),
+                        pendingDeleteKeys = decodeSet(pendingDeleteJson, LibrarySyncKey::class.java)
+                    )
+                ).items
+            }
+            .flowOn(Dispatchers.Default)
 
     suspend fun setSortOption(key: String) {
         store().edit { preferences ->
@@ -70,9 +84,9 @@ class LibraryPreferences @Inject constructor(
     }
 
     val lastSelectedList: Flow<String?> = profileManager.activeProfileId.flatMapLatest { profileId ->
-        factory.get(profileId, FEATURE).data.map { preferences ->
-            preferences[lastSelectedListKey]
-        }
+        factory.get(profileId, FEATURE).data
+            .map { preferences -> preferences[lastSelectedListKey] }
+            .distinctUntilChanged()
     }
 
     suspend fun setLastSelectedList(key: String) {
@@ -82,9 +96,9 @@ class LibraryPreferences @Inject constructor(
     }
 
     val lastSelectedType: Flow<String?> = profileManager.activeProfileId.flatMapLatest { profileId ->
-        factory.get(profileId, FEATURE).data.map { preferences ->
-            preferences[lastSelectedTypeKey]
-        }
+        factory.get(profileId, FEATURE).data
+            .map { preferences -> preferences[lastSelectedTypeKey] }
+            .distinctUntilChanged()
     }
 
     suspend fun setLastSelectedType(key: String) {
@@ -295,11 +309,11 @@ class LibraryPreferences @Inject constructor(
     private fun Preferences.toLibrarySyncState(): LibrarySyncState {
         return LibrarySyncReducer.sanitize(
             LibrarySyncState(
-                items = decodeSet(libraryItemsKey, SavedLibraryItem::class.java),
+                items = decodeSet(this[libraryItemsKey].orEmpty(), SavedLibraryItem::class.java),
                 deltaCursorEventId = this[deltaCursorKey] ?: 0L,
                 deltaInitialized = this[deltaInitializedKey] ?: false,
-                pendingUpsertKeys = decodeSet(pendingUpsertKeysKey, LibrarySyncKey::class.java),
-                pendingDeleteKeys = decodeSet(pendingDeleteKeysKey, LibrarySyncKey::class.java),
+                pendingUpsertKeys = decodeSet(this[pendingUpsertKeysKey].orEmpty(), LibrarySyncKey::class.java),
+                pendingDeleteKeys = decodeSet(this[pendingDeleteKeysKey].orEmpty(), LibrarySyncKey::class.java),
                 mutationRevision = this[mutationRevisionKey] ?: 0L,
                 snapshotVersion = this[snapshotVersionKey] ?: 0
             )
@@ -317,11 +331,11 @@ class LibraryPreferences @Inject constructor(
         this[snapshotVersionKey] = sanitized.snapshotVersion
     }
 
-    private fun <T> Preferences.decodeSet(
-        key: Preferences.Key<Set<String>>,
+    private fun <T> decodeSet(
+        values: Set<String>,
         type: Class<T>
     ): List<T> {
-        return this[key].orEmpty().mapNotNull { value ->
+        return values.mapNotNull { value ->
             runCatching { gson.fromJson(value, type) }.getOrNull()
         }
     }
