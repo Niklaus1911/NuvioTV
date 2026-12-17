@@ -15,6 +15,7 @@ import com.nuvio.tv.data.trailer.TrailerService
 import com.nuvio.tv.data.local.CollectionsDataStore
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.domain.model.AddonCatalogCollectionSource
+import com.nuvio.tv.domain.model.Addon
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.CollectionSource
 import com.nuvio.tv.domain.model.CollectionFolder
@@ -139,6 +140,10 @@ class FolderDetailViewModel @Inject constructor(
     val posterOptions: com.nuvio.tv.ui.components.posteroptions.PosterOptionsController
 ) : ViewModel() {
 
+    companion object {
+        private val YEAR_REGEX = Regex("\\b(19|20)\\d{2}\\b")
+    }
+
     private val collectionId: String = savedStateHandle["collectionId"] ?: ""
     private val folderId: String = savedStateHandle["folderId"] ?: ""
 
@@ -261,28 +266,28 @@ class FolderDetailViewModel @Inject constructor(
             }
 
             val addons = addonRepository.getInstalledAddons().first().enabledAddons()
-            val homeLayout = layoutPreferenceDataStore.selectedLayout.first()
-            val homeImdbRatingsVisibility = layoutPreferenceDataStore.homeImdbRatingsVisibility.first()
-            val posterLabelsEnabled = layoutPreferenceDataStore.posterLabelsEnabled.first()
-            val modernPosterLabelsEnabled = layoutPreferenceDataStore.modernPosterLabelsEnabled.first()
-            val catalogAddonNameEnabled = layoutPreferenceDataStore.catalogAddonNameEnabled.first()
-            val catalogTypeSuffixEnabled = layoutPreferenceDataStore.catalogTypeSuffixEnabled.first()
-            val hideUnreleasedContent = layoutPreferenceDataStore.hideUnreleasedContent.first()
-            val showFullReleaseDate = layoutPreferenceDataStore.showFullReleaseDate.first()
-            val modernLandscapePosters = layoutPreferenceDataStore.modernLandscapePostersEnabled.first()
-            val modernFullScreenBackdrop = layoutPreferenceDataStore.modernHeroFullScreenBackdropEnabled.first()
-            val alwaysShowLandscapeClearlogo = layoutPreferenceDataStore.alwaysShowLandscapeClearlogo.first()
-            val heroDescriptionAutoScrollEnabled = layoutPreferenceDataStore.heroDescriptionAutoScrollEnabled.first()
-            val focusedPosterBackdropExpandEnabled = layoutPreferenceDataStore.focusedPosterBackdropExpandEnabled.first()
-            val focusedPosterBackdropExpandDelaySeconds = layoutPreferenceDataStore.focusedPosterBackdropExpandDelaySeconds.first()
-            val focusedPosterBackdropTrailerEnabled = layoutPreferenceDataStore.focusedPosterBackdropTrailerEnabled.first()
-            val focusedPosterBackdropTrailerMuted = layoutPreferenceDataStore.focusedPosterBackdropTrailerMuted.first()
-            val focusedPosterBackdropTrailerPlaybackTarget =
-                layoutPreferenceDataStore.focusedPosterBackdropTrailerPlaybackTarget.first()
-            val classicFocusGradientEnabled = layoutPreferenceDataStore.classicFocusGradientEnabled.first()
-            val posterCardWidthDp = layoutPreferenceDataStore.posterCardWidthDp.first()
-            val posterCardHeightDp = layoutPreferenceDataStore.posterCardHeightDp.first()
-            val posterCardCornerRadiusDp = layoutPreferenceDataStore.posterCardCornerRadiusDp.first()
+            val layout = layoutPreferenceDataStore.readFolderDetailLayoutSnapshot()
+            val homeLayout = layout.selectedLayout
+            val homeImdbRatingsVisibility = layout.homeImdbRatingsVisibility
+            val posterLabelsEnabled = layout.posterLabelsEnabled
+            val modernPosterLabelsEnabled = layout.modernPosterLabelsEnabled
+            val catalogAddonNameEnabled = layout.catalogAddonNameEnabled
+            val catalogTypeSuffixEnabled = layout.catalogTypeSuffixEnabled
+            val hideUnreleasedContent = layout.hideUnreleasedContent
+            val showFullReleaseDate = layout.showFullReleaseDate
+            val modernLandscapePosters = layout.modernLandscapePostersEnabled
+            val modernFullScreenBackdrop = layout.modernHeroFullScreenBackdropEnabled
+            val alwaysShowLandscapeClearlogo = layout.alwaysShowLandscapeClearlogo
+            val heroDescriptionAutoScrollEnabled = layout.heroDescriptionAutoScrollEnabled
+            val focusedPosterBackdropExpandEnabled = layout.focusedPosterBackdropExpandEnabled
+            val focusedPosterBackdropExpandDelaySeconds = layout.focusedPosterBackdropExpandDelaySeconds
+            val focusedPosterBackdropTrailerEnabled = layout.focusedPosterBackdropTrailerEnabled
+            val focusedPosterBackdropTrailerMuted = layout.focusedPosterBackdropTrailerMuted
+            val focusedPosterBackdropTrailerPlaybackTarget = layout.focusedPosterBackdropTrailerPlaybackTarget
+            val classicFocusGradientEnabled = layout.classicFocusGradientEnabled
+            val posterCardWidthDp = layout.posterCardWidthDp
+            val posterCardHeightDp = layout.posterCardHeightDp
+            val posterCardCornerRadiusDp = layout.posterCardCornerRadiusDp
             val showAll = (collection?.showAllTab ?: true) && folder.sources.size >= 2
 
             val viewMode = collection?.viewMode ?: FolderViewMode.TABBED_GRID
@@ -397,7 +402,7 @@ class FolderDetailViewModel @Inject constructor(
             rebuildFollowLayoutState()
 
             folder.sources.forEachIndexed { index, source ->
-                loadSourceForTab(index + tabOffset, source)
+                loadSourceForTab(index + tabOffset, source, addons)
             }
         }
     }
@@ -707,7 +712,7 @@ class FolderDetailViewModel @Inject constructor(
                                 meta = meta, fallbackItemId = item.id, fallbackItemType = item.apiType
                             )
                             if (result != null) {
-                                updateItemInTabs(item.id) { current ->
+                                val enrichedItem = updateItemInTabs(item.id) { current ->
                                     current.copy(
                                         mdbListRatings = result.ratings,
                                         mdbListRatingOrder = ratingOrder,
@@ -716,11 +721,7 @@ class FolderDetailViewModel @Inject constructor(
                                 }
                                 val existing = _enrichedPreviews.value[item.id]
                                 if (existing != null) {
-                                    val enriched = _uiState.value.tabs
-                                        .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == item.id } }
-                                    if (enriched != null) {
-                                        publishEnrichedPreview(item.id, enriched)
-                                    }
+                                    enrichedItem?.let { publishEnrichedPreview(item.id, it) }
                                 }
                             } else {
                                 mdbBatchNegativeIds.add(item.id)
@@ -759,17 +760,21 @@ class FolderDetailViewModel @Inject constructor(
         return result
     }
 
-    private fun loadSourceForTab(tabIndex: Int, source: CollectionSource) {
+    private fun loadSourceForTab(tabIndex: Int, source: CollectionSource, preloadedAddons: List<Addon>? = null) {
         when (source) {
-            is AddonCatalogCollectionSource -> loadAddonCatalogForTab(tabIndex, source)
+            is AddonCatalogCollectionSource -> loadAddonCatalogForTab(tabIndex, source, preloadedAddons)
             is TmdbCollectionSource -> loadTmdbSourceForTab(tabIndex, source, page = 1, append = false)
             is TraktCollectionSource -> loadTraktSourceForTab(tabIndex, source, page = 1, append = false)
         }
     }
 
-    private fun loadAddonCatalogForTab(tabIndex: Int, source: AddonCatalogCollectionSource) {
+    private fun loadAddonCatalogForTab(
+        tabIndex: Int,
+        source: AddonCatalogCollectionSource,
+        preloadedAddons: List<Addon>? = null
+    ) {
         viewModelScope.launch {
-            val addons = addonRepository.getInstalledAddons().first().enabledAddons()
+            val addons = preloadedAddons ?: addonRepository.getInstalledAddons().first().enabledAddons()
             val addon = addons.find { it.id == source.addonId }
 
             if (addon == null) {
@@ -1328,10 +1333,11 @@ class FolderDetailViewModel @Inject constructor(
             enrichedItemIds.add(item.id)
 
             // Apply TMDB enrichment if available.
+            var enrichedItem: MetaPreview? = null
             if (enrichment != null) {
                 val finalEnrichment = enrichment
 
-                updateItemInTabs(item.id) { merged ->
+                enrichedItem = updateItemInTabs(item.id) { merged ->
                     var result = merged
                 if (finalEnrichment != null) {
                     if (tmdbSettings.useBasicInfo) {
@@ -1407,14 +1413,14 @@ class FolderDetailViewModel @Inject constructor(
                         val meta = metaResult.data
                         if (artworkStillMissing) {
                             // Only apply artwork — TMDB already provided the rest.
-                            updateItemInTabs(item.id) { merged ->
+                            enrichedItem = updateItemInTabs(item.id) { merged ->
                                 merged.copy(
                                     background = meta.background?.takeIf { it.isNotBlank() } ?: merged.background,
                                     logo = meta.logo?.takeIf { it.isNotBlank() } ?: merged.logo
                                 )
                             }
                         } else {
-                            updateItemInTabs(item.id) { merged ->
+                            enrichedItem = updateItemInTabs(item.id) { merged ->
                                 merged.copy(
                                     name = meta.name.takeIf { it.isNotBlank() } ?: merged.name,
                                     description = meta.description?.takeIf { it.isNotBlank() } ?: merged.description,
@@ -1442,13 +1448,11 @@ class FolderDetailViewModel @Inject constructor(
             // Sync enriched tabs into followLayoutHomeState for FOLLOW_LAYOUT mode.
             if (_enrichingItemId.value == item.id) _enrichingItemId.value = null
             // Emit enriched preview for Modern expanded poster cards.
-            val enrichedItem = _uiState.value.tabs
-                .firstNotNullOfOrNull { tab ->
-                    tab.catalogRow?.items?.firstOrNull { it.id == item.id }
-                }
-            if (enrichedItem != null) {
-                publishEnrichedPreview(item.id, enrichedItem)
-            }
+            enrichedItem = enrichedItem ?: _uiState.value.tabs
+                .asSequence()
+                .mapNotNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == item.id } }
+                .firstOrNull()
+            enrichedItem?.let { publishEnrichedPreview(item.id, it) }
             enrichedItemIds.add(item.id)
             rebuildFollowLayoutState()
         }
@@ -1548,23 +1552,15 @@ class FolderDetailViewModel @Inject constructor(
 
     private fun extractYear(releaseInfo: String?): String? {
         if (releaseInfo.isNullOrBlank()) return null
-        return Regex("\\b(19|20)\\d{2}\\b").find(releaseInfo)?.value
+        return YEAR_REGEX.find(releaseInfo)?.value
     }
 
     private fun publishEnrichedPreview(itemId: String, item: MetaPreview) {
         val withRatings = if (item.mdbListRatings == null) {
             val existingRatings = _enrichedPreviews.value[itemId]?.mdbListRatings
-            val tabsRatings = if (existingRatings == null) {
-                _uiState.value.tabs
-                    .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == itemId } }
-                    ?.mdbListRatings
-            } else null
-            val ratings = existingRatings ?: tabsRatings
+            val ratings = existingRatings
             if (ratings != null) {
                 val order = _enrichedPreviews.value[itemId]?.mdbListRatingOrder
-                    ?: _uiState.value.tabs
-                        .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == itemId } }
-                        ?.mdbListRatingOrder
                     ?: currentMdbListSettings?.enabledRatingOrder()
                     ?: com.nuvio.tv.domain.model.MDBListSettings.DEFAULT_RATING_ORDER
                 item.copy(
@@ -1577,7 +1573,8 @@ class FolderDetailViewModel @Inject constructor(
         _enrichedPreviews.update { it + (itemId to withRatings) }
     }
 
-    private fun updateItemInTabs(itemId: String, transform: (MetaPreview) -> MetaPreview) {
+    private fun updateItemInTabs(itemId: String, transform: (MetaPreview) -> MetaPreview): MetaPreview? {
+        var updatedItem: MetaPreview? = null
         _uiState.update { state ->
             var changed = false
             val updatedTabs = state.tabs.map { tab ->
@@ -1585,6 +1582,7 @@ class FolderDetailViewModel @Inject constructor(
                 val idx = row.items.indexOfFirst { it.id == itemId }
                 if (idx < 0) return@map tab
                 val merged = transform(row.items[idx])
+                updatedItem = merged
                 if (merged == row.items[idx]) return@map tab
                 changed = true
                 val items = row.items.toMutableList()
@@ -1593,6 +1591,7 @@ class FolderDetailViewModel @Inject constructor(
             }
             if (changed) state.copy(tabs = updatedTabs) else state
         }
+        return updatedItem
     }
 
     fun scrollToTop() {
@@ -1643,7 +1642,7 @@ class FolderDetailViewModel @Inject constructor(
                                 prefetchedExternalMetaIds.add(item.id)
                                 enrichedItemIds.add(item.id)
                             }
-                            updateItemInTabs(item.id) { merged ->
+                            val enrichedItem = updateItemInTabs(item.id) { merged ->
                                 var result = merged
                                 if (tmdbSettings.useBasicInfo) {
                                     val isModern = _uiState.value.homeLayout == HomeLayout.MODERN
@@ -1672,13 +1671,7 @@ class FolderDetailViewModel @Inject constructor(
                             // avoids flashing hero without logo.
                             val artworkWillFollow = !tmdbSettings.useArtwork && item.logo.isNullOrBlank() && externalMetaEnabled
                             if (!artworkWillFollow) {
-                                val enrichedItem = _uiState.value.tabs
-                                    .firstNotNullOfOrNull { tab ->
-                                        tab.catalogRow?.items?.firstOrNull { it.id == item.id }
-                                    }
-                                if (enrichedItem != null) {
-                                    publishEnrichedPreview(item.id, enrichedItem)
-                                }
+                                enrichedItem?.let { publishEnrichedPreview(item.id, it) }
                                 rebuildFollowLayoutState()
                             }
                             tmdbEnriched = true
@@ -1692,7 +1685,7 @@ class FolderDetailViewModel @Inject constructor(
                     if (result is com.nuvio.tv.core.network.NetworkResult.Success) {
                         enrichedItemIds.add(item.id)
                         val meta = result.data
-                        updateItemInTabs(item.id) { merged ->
+                        val enrichedItem = updateItemInTabs(item.id) { merged ->
                             merged.copy(
                                 name = meta.name.takeIf { it.isNotBlank() } ?: merged.name,
                                 description = meta.description?.takeIf { it.isNotBlank() } ?: merged.description,
@@ -1703,11 +1696,7 @@ class FolderDetailViewModel @Inject constructor(
                                 releaseInfo = meta.releaseInfo?.takeIf { it.isNotBlank() } ?: merged.releaseInfo
                             )
                         }
-                        val enrichedItem = _uiState.value.tabs
-                            .firstNotNullOfOrNull { tab -> tab.catalogRow?.items?.firstOrNull { it.id == item.id } }
-                        if (enrichedItem != null) {
-                            publishEnrichedPreview(item.id, enrichedItem)
-                        }
+                        enrichedItem?.let { publishEnrichedPreview(item.id, it) }
                     } else if (result is com.nuvio.tv.core.network.NetworkResult.Error && result.code == com.nuvio.tv.core.network.NetworkResult.SOURCE_SUFFICIENT_CODE) {
                         enrichedItemIds.add(item.id)
                         val enrichedItem = _uiState.value.tabs
@@ -1726,19 +1715,13 @@ class FolderDetailViewModel @Inject constructor(
                         .first { it is com.nuvio.tv.core.network.NetworkResult.Success || it is com.nuvio.tv.core.network.NetworkResult.Error }
                     if (result is com.nuvio.tv.core.network.NetworkResult.Success) {
                         val meta = result.data
-                        updateItemInTabs(item.id) { merged ->
+                        val enrichedItem = updateItemInTabs(item.id) { merged ->
                             merged.copy(
                                 background = meta.background?.takeIf { it.isNotBlank() } ?: merged.background,
                                 logo = meta.logo?.takeIf { it.isNotBlank() } ?: merged.logo
                             )
                         }
-                        val enrichedItem = _uiState.value.tabs
-                            .firstNotNullOfOrNull { tab ->
-                                tab.catalogRow?.items?.firstOrNull { it.id == item.id }
-                            }
-                        if (enrichedItem != null) {
-                            publishEnrichedPreview(item.id, enrichedItem)
-                        }
+                        enrichedItem?.let { publishEnrichedPreview(item.id, it) }
                         enrichedItemIds.add(item.id)
                         rebuildFollowLayoutState()
                     } else if (result is com.nuvio.tv.core.network.NetworkResult.Error && result.code == com.nuvio.tv.core.network.NetworkResult.SOURCE_SUFFICIENT_CODE) {

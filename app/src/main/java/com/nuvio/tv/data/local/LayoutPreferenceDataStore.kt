@@ -47,6 +47,30 @@ import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal data class FolderDetailLayoutSnapshot(
+    val selectedLayout: HomeLayout,
+    val homeImdbRatingsVisibility: HomeImdbRatingsVisibility,
+    val posterLabelsEnabled: Boolean,
+    val modernPosterLabelsEnabled: Boolean,
+    val catalogAddonNameEnabled: Boolean,
+    val catalogTypeSuffixEnabled: Boolean,
+    val hideUnreleasedContent: Boolean,
+    val showFullReleaseDate: Boolean,
+    val modernLandscapePostersEnabled: Boolean,
+    val modernHeroFullScreenBackdropEnabled: Boolean,
+    val alwaysShowLandscapeClearlogo: Boolean,
+    val heroDescriptionAutoScrollEnabled: Boolean,
+    val focusedPosterBackdropExpandEnabled: Boolean,
+    val focusedPosterBackdropExpandDelaySeconds: Int,
+    val focusedPosterBackdropTrailerEnabled: Boolean,
+    val focusedPosterBackdropTrailerMuted: Boolean,
+    val focusedPosterBackdropTrailerPlaybackTarget: FocusedPosterTrailerPlaybackTarget,
+    val classicFocusGradientEnabled: Boolean,
+    val posterCardWidthDp: Int,
+    val posterCardHeightDp: Int,
+    val posterCardCornerRadiusDp: Int
+)
+
 @Singleton
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class LayoutPreferenceDataStore @Inject constructor(
@@ -165,6 +189,45 @@ class LayoutPreferenceDataStore @Inject constructor(
 
     private fun positiveOrDefault(value: Int?, defaultValue: Int): Int =
         value?.takeIf { it > 0 } ?: defaultValue
+
+    internal suspend fun readFolderDetailLayoutSnapshot(): FolderDetailLayoutSnapshot {
+        val prefs = store().data.first()
+        val layoutName = prefs[layoutKey] ?: HomeLayout.MODERN.name
+        val storedTrailerTarget = prefs[focusedPosterBackdropTrailerPlaybackTargetKey]
+            ?: FocusedPosterTrailerPlaybackTarget.HERO_MEDIA.name
+        val storedRatingsVisibility = prefs[homeImdbRatingsVisibilityKey]
+            ?: HomeImdbRatingsVisibility.SHOW_ALL.name
+        return FolderDetailLayoutSnapshot(
+            selectedLayout = runCatching { HomeLayout.valueOf(layoutName) }.getOrDefault(HomeLayout.MODERN),
+            homeImdbRatingsVisibility = runCatching {
+                HomeImdbRatingsVisibility.valueOf(storedRatingsVisibility)
+            }.getOrDefault(HomeImdbRatingsVisibility.SHOW_ALL),
+            posterLabelsEnabled = prefs[posterLabelsEnabledKey] ?: true,
+            modernPosterLabelsEnabled = prefs[modernPosterLabelsEnabledKey] ?: false,
+            catalogAddonNameEnabled = prefs[catalogAddonNameEnabledKey] ?: true,
+            catalogTypeSuffixEnabled = prefs[catalogTypeSuffixEnabledKey] ?: true,
+            hideUnreleasedContent = prefs[hideUnreleasedContentKey] ?: false,
+            showFullReleaseDate = prefs[showFullReleaseDateKey] ?: true,
+            modernLandscapePostersEnabled = prefs[modernLandscapePostersEnabledKey] ?: false,
+            modernHeroFullScreenBackdropEnabled = prefs[modernHeroFullScreenBackdropKey] ?: false,
+            alwaysShowLandscapeClearlogo = prefs[alwaysShowLandscapeClearlogoKey] ?: false,
+            heroDescriptionAutoScrollEnabled = prefs[heroDescriptionAutoScrollEnabledKey] ?: false,
+            focusedPosterBackdropExpandEnabled = prefs[focusedPosterBackdropExpandEnabledKey] ?: true,
+            focusedPosterBackdropExpandDelaySeconds = (
+                prefs[focusedPosterBackdropExpandDelaySecondsKey]
+                    ?: DEFAULT_FOCUSED_POSTER_BACKDROP_EXPAND_DELAY_SECONDS
+                ).coerceAtLeast(MIN_FOCUSED_POSTER_BACKDROP_EXPAND_DELAY_SECONDS),
+            focusedPosterBackdropTrailerEnabled = prefs[focusedPosterBackdropTrailerEnabledKey] ?: false,
+            focusedPosterBackdropTrailerMuted = prefs[focusedPosterBackdropTrailerMutedKey] ?: true,
+            focusedPosterBackdropTrailerPlaybackTarget = runCatching {
+                FocusedPosterTrailerPlaybackTarget.valueOf(storedTrailerTarget)
+            }.getOrDefault(FocusedPosterTrailerPlaybackTarget.HERO_MEDIA),
+            classicFocusGradientEnabled = prefs[classicFocusGradientEnabledKey] ?: false,
+            posterCardWidthDp = positiveOrDefault(prefs[posterCardWidthDpKey], DEFAULT_POSTER_CARD_WIDTH_DP),
+            posterCardHeightDp = positiveOrDefault(prefs[posterCardHeightDpKey], DEFAULT_POSTER_CARD_HEIGHT_DP),
+            posterCardCornerRadiusDp = prefs[posterCardCornerRadiusDpKey] ?: DEFAULT_POSTER_CARD_CORNER_RADIUS_DP
+        )
+    }
 
     val selectedLayout: Flow<HomeLayout> = profileFlow { prefs ->
         val layoutName = prefs[layoutKey] ?: HomeLayout.MODERN.name
