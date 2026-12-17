@@ -1105,11 +1105,7 @@ private fun GridCollectionFolderCard(
             if (!focusGifUrl.isNullOrBlank()) {
                 val context = androidx.compose.ui.platform.LocalContext.current
                 val gifModel = remember(context, focusGifUrl, widthPx, heightPx) {
-                    coil3.request.ImageRequest.Builder(context)
-                        .data(focusGifUrl)
-                        .memoryCacheKey("${focusGifUrl}_${widthPx}x${heightPx}")
-                        .size(width = widthPx, height = heightPx)
-                        .build()
+                    com.nuvio.tv.ui.components.collectionFolderFocusGifRequest(context, focusGifUrl, widthPx, heightPx)
                 }
                 var gifLoaded by remember(focusGifUrl) { mutableStateOf(false) }
                 val gifAlpha by animateFloatAsState(

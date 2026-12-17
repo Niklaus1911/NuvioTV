@@ -179,12 +179,7 @@ private fun PauseMetadataView(
                 val density = LocalDensity.current
                 val logoHeightPx = remember(density) { with(density) { 96.dp.roundToPx() }.coerceAtLeast(1) }
                 val logoRequest = remember(context, logo, logoHeightPx) {
-                    ImageRequest.Builder(context)
-                        .data(logo)
-                        .memoryCacheKey("${logo}_${logoHeightPx}")
-                        .crossfade(true)
-                        .size(coil3.size.Dimension.Undefined, coil3.size.Dimension(logoHeightPx))
-                        .build()
+                    pauseOverlayLogoRequest(context, logo, logoHeightPx)
                 }
                 if (!logoFailed) {
                     AsyncImage(
@@ -344,11 +339,7 @@ private fun CastDetailView(
                 val photoWidthPx = remember(density) { with(density) { 160.dp.roundToPx() }.coerceAtLeast(1) }
                 val photoHeightPx = remember(density) { with(density) { 240.dp.roundToPx() }.coerceAtLeast(1) }
                 val photoRequest = remember(context, member.photo, photoWidthPx, photoHeightPx) {
-                    ImageRequest.Builder(context)
-                        .data(member.photo)
-                        .crossfade(true)
-                        .size(width = photoWidthPx, height = photoHeightPx)
-                        .build()
+                    pauseOverlayCastPhotoRequest(context, member.photo, photoWidthPx, photoHeightPx)
                 }
                 AsyncImage(
                     model = photoRequest,
@@ -412,4 +403,34 @@ internal fun mergePauseCast(cast: List<MetaCastMember>): List<MetaCastMember> {
         )
     }
     return merged.values.toList()
+}
+
+internal fun pauseOverlayLogoRequest(
+    context: android.content.Context,
+    url: String,
+    heightPx: Int
+): ImageRequest {
+    val safeHeight = heightPx.coerceAtLeast(1)
+    return ImageRequest.Builder(context)
+        .data(url)
+        .memoryCacheKey("${url}_h${safeHeight}")
+        .crossfade(true)
+        .size(coil3.size.Dimension.Undefined, coil3.size.Dimension(safeHeight))
+        .build()
+}
+
+internal fun pauseOverlayCastPhotoRequest(
+    context: android.content.Context,
+    url: String,
+    widthPx: Int,
+    heightPx: Int
+): ImageRequest {
+    val safeWidth = widthPx.coerceAtLeast(1)
+    val safeHeight = heightPx.coerceAtLeast(1)
+    return ImageRequest.Builder(context)
+        .data(url)
+        .memoryCacheKey("${url}_${safeWidth}x${safeHeight}")
+        .crossfade(true)
+        .size(width = safeWidth, height = safeHeight)
+        .build()
 }

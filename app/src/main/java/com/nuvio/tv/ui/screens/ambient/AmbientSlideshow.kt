@@ -248,15 +248,28 @@ private suspend fun loadSlide(
     LoadedSlide(slide, backdrop, logo?.await())
 }
 
+internal fun ambientSlideshowImageRequest(
+    context: Context,
+    url: String,
+    targetSize: Pair<Int, Int>?
+): ImageRequest = ImageRequest.Builder(context)
+    .data(url)
+    .apply {
+        targetSize?.let { (width, height) ->
+            val safeWidth = width.coerceAtLeast(1)
+            val safeHeight = height.coerceAtLeast(1)
+            memoryCacheKey("${url}_${safeWidth}x${safeHeight}")
+            size(safeWidth, safeHeight)
+        }
+    }
+    .build()
+
 private suspend fun loadBitmap(
     context: Context,
     url: String,
     targetSize: Pair<Int, Int>?
 ): ImageBitmap? {
-    val request = ImageRequest.Builder(context)
-        .data(url)
-        .apply { targetSize?.let { (width, height) -> size(width, height) } }
-        .build()
+    val request = ambientSlideshowImageRequest(context, url, targetSize)
     val result = context.imageLoader.execute(request) as? SuccessResult ?: return null
     return runCatching { result.image.toBitmap().asImageBitmap() }.getOrNull()
 }

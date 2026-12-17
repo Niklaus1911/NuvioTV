@@ -403,14 +403,7 @@ private fun NextEpisodeThumbnail(
     val widthPx = remember(density) { with(density) { 112.dp.roundToPx() }.coerceAtLeast(1) }
     val heightPx = remember(density) { with(density) { 64.dp.roundToPx() }.coerceAtLeast(1) }
     val imageRequest = remember(context, thumbnail, blurred, widthPx, heightPx) {
-        ImageRequest.Builder(context)
-            .data(thumbnail)
-            .crossfade(true)
-            .size(width = widthPx, height = heightPx)
-            .apply {
-                if (blurred) transformations(BlurTransformation())
-            }
-            .build()
+        postPlayThumbnailRequest(context, thumbnail, blurred, widthPx, heightPx)
     }
     Box(
         modifier = modifier
@@ -458,4 +451,26 @@ private fun nextEpisodeDisplayLabel(nextEpisode: NextEpisodeInfo): String {
     )
     val localizedTitle = nextEpisode.title.localizeEpisodeTitle(context)
     return "$code • $localizedTitle"
+}
+
+internal fun postPlayThumbnailRequest(
+    context: android.content.Context,
+    url: String?,
+    blurred: Boolean,
+    widthPx: Int,
+    heightPx: Int
+): ImageRequest {
+    val safeWidth = widthPx.coerceAtLeast(1)
+    val safeHeight = heightPx.coerceAtLeast(1)
+    return ImageRequest.Builder(context)
+        .data(url)
+        .apply {
+            url?.let {
+                memoryCacheKey("${it}_${safeWidth}x${safeHeight}_${if (blurred) "blur" else "plain"}")
+            }
+            if (blurred) transformations(BlurTransformation())
+        }
+        .crossfade(true)
+        .size(width = safeWidth, height = safeHeight)
+        .build()
 }

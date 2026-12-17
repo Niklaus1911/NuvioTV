@@ -24,10 +24,28 @@ internal fun collectionFolderCoverRequest(
     widthPx: Int,
     heightPx: Int
 ): ImageRequest? = url?.let {
+    val safeWidth = widthPx.coerceAtLeast(1)
+    val safeHeight = heightPx.coerceAtLeast(1)
     ImageRequest.Builder(context)
         .data(it)
-        .size(width = widthPx, height = heightPx)
+        .memoryCacheKey("${it}_${safeWidth}x${safeHeight}")
+        .size(width = safeWidth, height = safeHeight)
         .collectionCover()
+        .build()
+}
+
+internal fun collectionFolderFocusGifRequest(
+    context: Context,
+    url: String,
+    widthPx: Int,
+    heightPx: Int
+): ImageRequest {
+    val safeWidth = widthPx.coerceAtLeast(1)
+    val safeHeight = heightPx.coerceAtLeast(1)
+    return ImageRequest.Builder(context)
+        .data(url)
+        .memoryCacheKey("${url}_gif_${safeWidth}x${safeHeight}")
+        .size(width = safeWidth, height = safeHeight)
         .build()
 }
 
