@@ -12,19 +12,22 @@ import com.nuvio.tv.domain.model.HomeImdbRatingsVisibility
 import com.nuvio.tv.domain.model.HomeLayout
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.verify
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LayoutPreferenceDataStoreFolderDetailSnapshotTest {
 
     @Test
-    fun `empty preferences match every individual flow and read once`() = runTest {
-        val (layout, data) = layout(emptyPreferences())
+    fun `empty preferences match every individual flow and read once`() = runBlocking {
+        val (layout, dataReads) = layout(emptyPreferences())
 
         val expected = listOf(
             layout.selectedLayout.first(), layout.homeImdbRatingsVisibility.first(),
@@ -38,7 +41,7 @@ class LayoutPreferenceDataStoreFolderDetailSnapshotTest {
             layout.focusedPosterBackdropTrailerPlaybackTarget.first(), layout.classicFocusGradientEnabled.first(),
             layout.posterCardWidthDp.first(), layout.posterCardHeightDp.first(), layout.posterCardCornerRadiusDp.first()
         )
-        io.mockk.clearMocks(data, recordedCalls = true, answers = false)
+        assertEquals(21, dataReads.getAndSet(0))
 
         val snapshot = layout.readFolderDetailLayoutSnapshot()
 
@@ -54,11 +57,11 @@ class LayoutPreferenceDataStoreFolderDetailSnapshotTest {
             snapshot.focusedPosterBackdropTrailerPlaybackTarget, snapshot.classicFocusGradientEnabled,
             snapshot.posterCardWidthDp, snapshot.posterCardHeightDp, snapshot.posterCardCornerRadiusDp
         ))
-        verify(exactly = 1) { data.data }
+        assertEquals(1, dataReads.get())
     }
 
     @Test
-    fun `populated preferences preserve individual flow values`() = runTest {
+    fun `populated preferences preserve individual flow values`() = runBlocking {
         val prefs = emptyPreferences().toMutablePreferences().apply {
             this[stringPreferencesKey("selected_layout")] = HomeLayout.CLASSIC.name
             this[stringPreferencesKey("home_imdb_ratings_visibility")] = HomeImdbRatingsVisibility.HIDE_ALL.name
@@ -83,7 +86,7 @@ class LayoutPreferenceDataStoreFolderDetailSnapshotTest {
             this[intPreferencesKey("poster_card_height_dp")] = 301
             this[intPreferencesKey("poster_card_corner_radius_dp")] = 17
         }.toPreferences()
-        val (layout, data) = layout(prefs)
+        val (layout, dataReads) = layout(prefs)
 
         val snapshot = layout.readFolderDetailLayoutSnapshot()
 
@@ -108,18 +111,34 @@ class LayoutPreferenceDataStoreFolderDetailSnapshotTest {
         assertEquals(201, snapshot.posterCardWidthDp)
         assertEquals(301, snapshot.posterCardHeightDp)
         assertEquals(17, snapshot.posterCardCornerRadiusDp)
-        verify(exactly = 1) { data.data }
+        assertEquals(1, dataReads.get())
     }
 
-    private fun layout(
+    private suspend fun layout(
         preferences: Preferences
-    ): Pair<LayoutPreferenceDataStore, DataStore<Preferences>> {
-        val data = mockk<DataStore<Preferences>>()
-        every { data.data } returns flowOf(preferences)
+    ): Pair<LayoutPreferenceDataStore, AtomicInteger> {
+        val dataReads = AtomicInteger(0)
+        val eagerSubscriptionsReady = CompletableDeferred<Unit>()
+        val store = object : DataStore<Preferences> {
+            override val data: Flow<Preferences>
+                get() {
+                    if (dataReads.incrementAndGet() >= 2) {
+                        eagerSubscriptionsReady.complete(Unit)
+                    }
+                    return flowOf(preferences)
+                }
+
+            override suspend fun updateData(
+                transform: suspend (t: Preferences) -> Preferences
+            ): Preferences = preferences
+        }
         val factory = mockk<ProfileDataStoreFactory>()
-        every { factory.get(1, "layout_settings") } returns data
+        every { factory.get(1, "layout_settings") } returns store
         val profileManager = mockk<ProfileManager>()
         every { profileManager.activeProfileId } returns MutableStateFlow(1)
-        return LayoutPreferenceDataStore(factory, profileManager) to data
+        val layout = LayoutPreferenceDataStore(factory, profileManager)
+        withTimeout(5_000) { eagerSubscriptionsReady.await() }
+        dataReads.set(0)
+        return layout to dataReads
     }
 }
