@@ -150,6 +150,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
 import com.nuvio.tv.BuildConfig
+import com.nuvio.tv.core.party.ActiveParty
 import com.nuvio.tv.core.party.PartyAction
 import com.nuvio.tv.core.party.PartyMedia
 import com.nuvio.tv.core.party.PartyNotice
@@ -182,10 +183,24 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.media3.exoplayer.ExoPlayer
 import com.nuvio.tv.libass.media.widget.AssSubtitleSurfaceView
 import kotlin.math.abs
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 private const val PLAYER_CONTROLS_FADE_DURATION_MS = 200
+
+private val PLAYER_CONTROLS_TOP_GRADIENT = Brush.verticalGradient(
+    colors = listOf(Color.Black.copy(alpha = 0.7f), Color.Transparent)
+)
+
+private val PLAYER_CONTROLS_BOTTOM_GRADIENT = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
+)
+
+internal fun playbackIsLiveFlow(timeline: Flow<PlaybackTimelineState>): Flow<Boolean> =
+    timeline.map { it.isLive }.distinctUntilChanged()
 
 private fun PlayerUiState.returnFocusSeasonEpisode(completed: Boolean): Pair<Int?, Int?> {
     val next = nextEpisode?.takeIf {
@@ -221,7 +236,6 @@ fun PlayerScreen(
     val uiState by viewModel.uiState.collectAsState()
     val playerBadges = rememberPlayerBadges(viewModel, uiState)
     val partyState by viewModel.party.state.collectAsState()
-    val partyPlayback by viewModel.party.playback.collectAsState()
     val partyAvailable by viewModel.party.available.collectAsState()
     val partyCanUse by viewModel.party.canUse.collectAsState()
     val partyProfile by viewModel.party.profile.collectAsState()
@@ -1762,28 +1776,11 @@ fun PlayerScreen(
         }
 
         partyState.party?.let { party ->
-            val waitingNames = if (partyPlayback?.paused == true && partyPlayback?.waiting == true) {
-                PartySync.waitingMemberIds(party, emptySet())
-                    .filter { it != party.memberId }
-                    .mapNotNull { id -> party.member(id)?.displayName }
-            } else {
-                emptyList()
-            }
-            val noticeText = partyNotice?.let { notice -> partyNoticeText(notice) }
-            val partyPausedBehind = uiState.partyBehind && !uiState.isPlaying && !uiState.isBuffering
-            PartyStatusPill(
-                visible = (uiState.showControls || waitingNames.isNotEmpty() || !party.connected || noticeText != null || partyPausedBehind) &&
-                    !uiState.showPartyPanel && uiState.error == null,
-                members = party.members,
-                message = when {
-                    !party.connected -> stringResource(R.string.party_reconnecting)
-                    waitingNames.isNotEmpty() -> stringResource(R.string.party_waiting_for, waitingNames.joinToString())
-                    partyPlayback?.waiting == true -> stringResource(R.string.party_waiting)
-                    noticeText != null -> noticeText
-                    partyPausedBehind -> stringResource(R.string.party_paused_for_you)
-                    uiState.partyBehind -> uiState.partyBehindMs?.let { stringResource(R.string.party_behind, formatPlaybackTime(it)) }
-                    else -> null
-                },
+            PartyStatusPillHost(
+                viewModel = viewModel,
+                uiState = uiState,
+                party = party,
+                partyNotice = partyNotice,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 28.dp)
@@ -2840,6 +2837,41 @@ private fun PlayerView.setAssOverlayVisibility(visibility: Int) {
 }
 
 @Composable
+private fun PartyStatusPillHost(
+    viewModel: PlayerViewModel,
+    uiState: PlayerUiState,
+    party: ActiveParty,
+    partyNotice: PartyNotice?,
+    modifier: Modifier
+) {
+    val partyPlayback by viewModel.party.playback.collectAsState()
+    val waitingNames = if (partyPlayback?.paused == true && partyPlayback?.waiting == true) {
+        PartySync.waitingMemberIds(party, emptySet())
+            .filter { it != party.memberId }
+            .mapNotNull { id -> party.member(id)?.displayName }
+    } else {
+        emptyList()
+    }
+    val noticeText = partyNotice?.let { notice -> partyNoticeText(notice) }
+    val partyPausedBehind = uiState.partyBehind && !uiState.isPlaying && !uiState.isBuffering
+
+    PartyStatusPill(
+        visible = (uiState.showControls || waitingNames.isNotEmpty() || !party.connected || noticeText != null || partyPausedBehind) &&
+            !uiState.showPartyPanel && uiState.error == null,
+        members = party.members,
+        message = when {
+            !party.connected -> stringResource(R.string.party_reconnecting)
+            waitingNames.isNotEmpty() -> stringResource(R.string.party_waiting_for, waitingNames.joinToString())
+            partyPlayback?.waiting == true -> stringResource(R.string.party_waiting)
+            noticeText != null -> noticeText
+            partyPausedBehind -> stringResource(R.string.party_paused_for_you)
+            uiState.partyBehind -> uiState.partyBehindMs?.let { stringResource(R.string.party_behind, formatPlaybackTime(it)) }
+            else -> null
+        },
+        modifier = modifier
+    )
+}
+
 private fun PlayerControlsOverlay(
     uiState: PlayerUiState,
     playerBadges: List<StreamBadge>,
@@ -2901,8 +2933,9 @@ private fun PlayerControlsOverlay(
     val customAspectPainter = rememberRawSvgPainter(R.raw.ic_player_aspect_ratio)
     val customEpisodesPainter = rememberRawSvgPainter(R.raw.ic_player_episodes)
     var showEngineSwitchConfirm by remember { mutableStateOf(false) }
-    val playbackTimeline by viewModel.playbackTimeline.collectAsState()
-    val isLivePlayback = playbackTimeline.isLive
+    val isLivePlayback by remember(viewModel) {
+        playbackIsLiveFlow(viewModel.playbackTimeline)
+    }.collectAsState(initial = viewModel.playbackTimeline.value.isLive)
     val progressUpTarget = if (isLivePlayback) {
         progressBarUpFocusRequester ?: playPauseFocusRequester
     } else {
@@ -2916,14 +2949,7 @@ private fun PlayerControlsOverlay(
                 .fillMaxWidth()
                 .height(150.dp)
                 .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.7f),
-                            Color.Transparent
-                        )
-                    )
-                )
+                .background(PLAYER_CONTROLS_TOP_GRADIENT)
         )
 
         // Bottom gradient
@@ -2932,14 +2958,7 @@ private fun PlayerControlsOverlay(
                 .fillMaxWidth()
                 .height(200.dp)
                 .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.8f)
-                        )
-                    )
-                )
+                .background(PLAYER_CONTROLS_BOTTOM_GRADIENT)
         )
 
         Column(
