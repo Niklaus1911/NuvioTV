@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.nuvio.tv.domain.model.DiscoverLocation
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,11 +20,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
-import java.io.File
 
 private class ScopedDataStore(
     val store: DataStore<Preferences>,
@@ -200,16 +201,15 @@ class ProfileDataStoreFactory @Inject constructor(
         return scoped
     }
 
-    internal fun writeShadowCopy(fileName: String, preferences: Preferences) {
+    internal fun writeShadowCopy(fileName: String, preferences: Preferences): Boolean {
         val sourceFile = File(File(context.filesDir, "datastore"), "$fileName.preferences_pb")
         val backupFile = File(File(context.filesDir, "datastore"), "$fileName.preferences_pb.bak")
-        try {
-            if (sourceFile.exists() && sourceFile.length() > 0) {
-                sourceFile.copyTo(backupFile, overwrite = true)
-            }
-        } catch (e: Exception) {
-            Log.w("ProfileDataStoreFactory", "Failed to write shadow copy for $fileName: ${e.message}")
+        if (!sourceFile.exists() || sourceFile.length() == 0L) return false
+        if (!copyFileAtomically(sourceFile, backupFile)) {
+            Log.w("ProfileDataStoreFactory", "Failed to write shadow copy for $fileName")
+            return false
         }
+        return true
     }
 
     private fun recoverFromShadowCopy(fileName: String): Preferences? {
@@ -231,10 +231,57 @@ class ProfileDataStoreFactory @Inject constructor(
     }
 }
 
+internal fun copyFileAtomically(
+    sourceFile: File,
+    backupFile: File,
+    copyFile: (File, File) -> Unit = { source, temporary ->
+        source.copyTo(temporary, overwrite = true)
+    }
+): Boolean {
+    val temporaryFile = File("${backupFile.path}.tmp")
+    return try {
+        copyFile(sourceFile, temporaryFile)
+        temporaryFile.renameTo(backupFile)
+    } catch (_: Exception) {
+        false
+    } finally {
+        if (temporaryFile.exists()) {
+            temporaryFile.delete()
+        }
+    }
+}
+
+internal class ShadowCopyCoalescer(
+    private val scope: CoroutineScope,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val write: suspend () -> Unit
+) {
+    private val dirty = AtomicBoolean(false)
+    private val workerRunning = AtomicBoolean(false)
+
+    fun schedule() {
+        dirty.set(true)
+        if (workerRunning.compareAndSet(false, true)) {
+            scope.launch(dispatcher) {
+                try {
+                    while (dirty.getAndSet(false)) {
+                        write()
+                    }
+                } finally {
+                    workerRunning.set(false)
+                    if (dirty.get()) {
+                        schedule()
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 /**
  * Thin wrapper around a DataStore that writes a shadow copy of the underlying
- * preferences file after the first successful read and after each edit.
+ * preferences file after the first successful read and after edits.
  * This ensures a known-good backup exists for corruption recovery.
  */
 private class ShadowCopyDataStore(
@@ -246,23 +293,36 @@ private class ShadowCopyDataStore(
 
     @Volatile
     private var shadowWritten = false
-    private val shadowCopyInFlight = AtomicBoolean(false)
+    private val initialReadScheduled = AtomicBoolean(false)
+    private val shadowCopyLock = Any()
+    private var latestPreferences: Preferences? = null
+    private var latestRequestVersion = 0L
+    private var nextRequestVersion = 0L
+    private val shadowCopyCoalescer = ShadowCopyCoalescer(scope) {
+        val preferences = synchronized(shadowCopyLock) { latestPreferences }
+        if (preferences != null) {
+            if (factory.writeShadowCopy(fileName, preferences)) {
+                shadowWritten = true
+            } else {
+                initialReadScheduled.set(false)
+            }
+        }
+    }
 
     override val data: kotlinx.coroutines.flow.Flow<Preferences>
         get() = delegate.data.also {
-            if (!shadowWritten && shadowCopyInFlight.compareAndSet(false, true)) {
+            if (!shadowWritten && initialReadScheduled.compareAndSet(false, true)) {
+                val requestVersion = synchronized(shadowCopyLock) { nextRequestVersion }
                 scope.launch(Dispatchers.IO) {
                     try {
                         val prefs = delegate.data.first()
                         if (prefs != emptyPreferences()) {
-                            factory.writeShadowCopy(fileName, prefs)
-                            shadowWritten = true
+                            scheduleShadowCopy(prefs, requestVersion)
+                        } else {
+                            initialReadScheduled.set(false)
                         }
                     } catch (_: Exception) {
-                    } finally {
-                        if (!shadowWritten) {
-                            shadowCopyInFlight.set(false)
-                        }
+                        initialReadScheduled.set(false)
                     }
                 }
             }
@@ -270,12 +330,21 @@ private class ShadowCopyDataStore(
 
     override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
         val result = delegate.updateData(transform)
-        scope.launch(Dispatchers.IO) {
-            try {
-                factory.writeShadowCopy(fileName, result)
-                shadowWritten = true
-            } catch (_: Exception) { }
+        synchronized(shadowCopyLock) {
+            nextRequestVersion++
+            latestRequestVersion = nextRequestVersion
+            latestPreferences = result
+            shadowCopyCoalescer.schedule()
         }
         return result
+    }
+
+    private fun scheduleShadowCopy(preferences: Preferences, requestVersion: Long) {
+        synchronized(shadowCopyLock) {
+            if (requestVersion < latestRequestVersion) return
+            latestRequestVersion = requestVersion
+            latestPreferences = preferences
+            shadowCopyCoalescer.schedule()
+        }
     }
 }
