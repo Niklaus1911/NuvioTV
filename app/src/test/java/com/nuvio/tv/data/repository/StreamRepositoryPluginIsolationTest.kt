@@ -37,7 +37,6 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,12 +54,35 @@ import retrofit2.Response
 
 class StreamRepositoryPluginIsolationTest {
     @Test
-    fun `slow debrid availability does not block a faster addon`() = runTest {
-        val slow = compatibleAddon(name = "Slow Addon", id = "slow-addon")
-        val fast = compatibleAddon(name = "Fast Addon", id = "fast-addon")
+    fun `slow debrid availability does not block a faster addon`() = runBlocking {
+        val slow = compatibleAddon(
+            name = "Slow Addon",
+            id = "slow-addon",
+            baseUrl = "https://slow.example"
+        )
+        val fast = compatibleAddon(
+            name = "Fast Addon",
+            id = "fast-addon",
+            baseUrl = "https://fast.example"
+        )
         val harness = newHarness(emptyList(), addons = listOf(slow, fast))
         val slowAvailabilityStarted = CompletableDeferred<Unit>()
         val releaseSlowAvailability = CompletableDeferred<Unit>()
+        coEvery {
+            harness.api.getStreams(match { it.startsWith("https://fast.example") })
+        } coAnswers {
+            slowAvailabilityStarted.await()
+            Response.success(
+                StreamResponseDto(
+                    streams = listOf(
+                        StreamDto(
+                            name = "Fast Stream",
+                            url = "https://stream.example/video.m3u8"
+                        )
+                    )
+                )
+            )
+        }
         coEvery {
             harness.availability.markChecking(match { it.single().addonName == "Slow Addon" })
         } coAnswers {
@@ -69,17 +91,20 @@ class StreamRepositoryPluginIsolationTest {
             firstArg()
         }
 
-        val firstSuccessDeferred = async {
-            harness.repository.getStreamsFromAllAddons("movie", "tt123", null, null)
-                .first { result ->
-                    result is NetworkResult.Success && result.data.any { it.addonName == "Fast Addon" }
-                }
-        }
-        withTimeout(1_000) { slowAvailabilityStarted.await() }
-        val firstSuccess = withTimeout(1_000) { firstSuccessDeferred.await() }
+        try {
+            val firstSuccess = withTimeout(5_000) {
+                harness.repository.getStreamsFromAllAddons("movie", "tt123", null, null)
+                    .first { result ->
+                        result is NetworkResult.Success && result.data.any { it.addonName == "Fast Addon" }
+                    }
+            }
 
-        assertTrue((firstSuccess as NetworkResult.Success).data.none { it.addonName == "Slow Addon" })
-        releaseSlowAvailability.complete(Unit)
+            assertTrue(slowAvailabilityStarted.isCompleted)
+            assertTrue((firstSuccess as NetworkResult.Success).data.none { it.addonName == "Slow Addon" })
+        } finally {
+            releaseSlowAvailability.complete(Unit)
+        }
+        Unit
     }
 
     @Test
@@ -483,14 +508,15 @@ class StreamRepositoryPluginIsolationTest {
 
     private fun compatibleAddon(
         name: String = "Fast Addon",
-        id: String = "fast-addon"
+        id: String = "fast-addon",
+        baseUrl: String = "https://addon.example"
     ): Addon = Addon(
         id = id,
         name = name,
         version = "1.0.0",
         description = null,
         logo = ADDON_LOGO,
-        baseUrl = "https://addon.example",
+        baseUrl = baseUrl,
         catalogs = emptyList(),
         types = emptyList(),
         resources = listOf(
