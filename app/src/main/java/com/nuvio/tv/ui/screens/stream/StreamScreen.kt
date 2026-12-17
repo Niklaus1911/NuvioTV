@@ -40,9 +40,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -834,7 +839,7 @@ private fun RightStreamSection(
     var enter by remember { mutableStateOf(false) }
     var firstStreamFocusRequestId by remember { mutableStateOf(0) }
     var listHasFocus by remember { mutableStateOf(false) }
-    var focusedStreamKeyInList by remember { mutableStateOf<String?>(null) }
+    val focusedStreamKeyInListRef = remember { AtomicReference<String?>(null) }
     var userMovedFromFirstResult by remember { mutableStateOf(shouldRestoreFocusedStream) }
     var firstResultFocusAssigned by remember { mutableStateOf(shouldRestoreFocusedStream) }
     val scope = rememberCoroutineScope()
@@ -898,7 +903,7 @@ private fun RightStreamSection(
             return@LaunchedEffect
         }
         val focusWasOnFirst = trackedFirstStreamKey != null &&
-            focusedStreamKeyInList == trackedFirstStreamKey
+            focusedStreamKeyInListRef.get() == trackedFirstStreamKey
         if (firstStreamKey != null && trackedFirstStreamKey != null &&
             firstStreamKey != trackedFirstStreamKey &&
             listHasFocus && focusWasOnFirst
@@ -1043,7 +1048,7 @@ private fun RightStreamSection(
                                 onUserNavigatedFromFirstResult = {
                                     userMovedFromFirstResult = true
                                 },
-                                onFocusedStreamKeyChanged = { focusedStreamKeyInList = it },
+                                onFocusedStreamKeyChanged = { focusedStreamKeyInListRef.set(it) },
                                 onFocusChanged = { listHasFocus = it },
                                 onExpandStreams = onExpandStreams
                             )
@@ -1187,18 +1192,17 @@ private fun StreamsList(
         val validKeys = streamKeys.toHashSet()
         streamFocusRequesters.keys.retainAll(validKeys)
     }
-    var firstCardHasFocus by remember(firstStreamKey) { mutableStateOf(false) }
+    val firstCardHasFocusRef = remember(firstStreamKey) { AtomicBoolean(false) }
     val sharedFocusRequester = remember { FocusRequester() }
-    var sharedCardHasFocus by remember { mutableStateOf(false) }
+    val sharedCardHasFocusRef = remember { AtomicBoolean(false) }
     val partySourceLabel = stringResource(R.string.party_source)
 
-    var focusedStreamKey by remember { mutableStateOf<String?>(null) }
-    val prevStreamKeysRef = remember { mutableStateOf(streamKeys) }
+    val focusedStreamKeyRef = remember { AtomicReference<String?>(null) }
+    val prevStreamKeysRef = remember { AtomicReference(streamKeys) }
 
     LaunchedEffect(streamKeys) {
-        val prevKeys = prevStreamKeysRef.value
-        prevStreamKeysRef.value = streamKeys
-        val key = focusedStreamKey
+        val prevKeys = prevStreamKeysRef.getAndSet(streamKeys)
+        val key = focusedStreamKeyRef.get()
         if (key != null && prevKeys !== streamKeys) {
             val oldIndex = prevKeys.indexOf(key)
             val newIndex = streamKeys.indexOf(key)
@@ -1226,7 +1230,7 @@ private fun StreamsList(
         streamListState.scrollToItem(0)
         repeat(30) {
             withFrameNanos { }
-            if (firstCardHasFocus || sharedCardHasFocus) return@LaunchedEffect
+            if (firstCardHasFocusRef.get() || sharedCardHasFocusRef.get()) return@LaunchedEffect
             runCatching {
                 if (sharedStream != null) sharedFocusRequester.requestFocus()
                 else streamFocusRequesters.getValue(requestedKey).requestFocus()
@@ -1240,7 +1244,7 @@ private fun StreamsList(
         streamListState.scrollToItem(0)
         repeat(30) {
             withFrameNanos { }
-            if (sharedCardHasFocus) return@LaunchedEffect
+            if (sharedCardHasFocusRef.get()) return@LaunchedEffect
             runCatching { sharedFocusRequester.requestFocus() }
         }
     }
@@ -1263,15 +1267,17 @@ private fun StreamsList(
     }
 
     // Load more streams when scrolling near the bottom of the current page.
-    val lastVisibleIndex = remember(streamListState) {
-        androidx.compose.runtime.derivedStateOf {
+    val currentOnExpandStreams by rememberUpdatedState(onExpandStreams)
+    LaunchedEffect(streamListState, streams.size) {
+        snapshotFlow {
             streamListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
         }
-    }
-    LaunchedEffect(lastVisibleIndex.value, streams.size) {
-        if (lastVisibleIndex.value >= streams.size - 20) {
-            onExpandStreams()
-        }
+            .distinctUntilChanged()
+            .collect { lastVisible ->
+                if (lastVisible >= streams.size - 20) {
+                    currentOnExpandStreams()
+                }
+            }
     }
 
     LazyColumn(
@@ -1337,7 +1343,7 @@ private fun StreamsList(
                         badgePlacement = badgePlacement,
                         onClick = { onSharedStreamSelected(shared.stream) },
                         focusRequester = sharedFocusRequester,
-                        onFocusChanged = { focused -> sharedCardHasFocus = focused },
+                        onFocusChanged = { focused -> sharedCardHasFocusRef.set(focused) },
                         onUpKey = {
                             val idx = if (selectedAddonFilter == null) 1
                                       else orderedAddonNames.indexOf(selectedAddonFilter) + 2
@@ -1371,11 +1377,12 @@ private fun StreamsList(
                     },
                     onFocusChanged = { focused ->
                         if (focused) {
-                            focusedStreamKey = streamKeys.getOrNull(index)
-                            onFocusedStreamKeyChanged(focusedStreamKey)
+                            val key = streamKeys.getOrNull(index)
+                            focusedStreamKeyRef.set(key)
+                            onFocusedStreamKeyChanged(key)
                         }
                         if (index == 0) {
-                            firstCardHasFocus = focused
+                            firstCardHasFocusRef.set(focused)
                         }
                     },
                     onUpKey = if (index == 0 && sharedStream == null) {{
