@@ -6,6 +6,7 @@ import com.nuvio.tv.data.local.ProfileDataStore
 import com.nuvio.tv.data.mdblist.MdbListConfiguration
 import com.nuvio.tv.data.mediaserver.AndroidServerPersistence
 import java.lang.reflect.Modifier
+import java.nio.file.Files
 import java.util.Collections
 import java.util.IdentityHashMap
 import io.mockk.every
@@ -23,7 +24,7 @@ class SharedOkHttpPoolsTest {
 
     @Test
     fun `DI API clients share pools while preserving client policies`() {
-        val cacheDirectory = createTempDir(prefix = "shared-okhttp-pools-")
+        val cacheDirectory = Files.createTempDirectory("shared-okhttp-pools-").toFile()
         try {
             val context = mockk<Context>()
             every { context.cacheDir } returns cacheDirectory
