@@ -49,6 +49,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -113,6 +115,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.nuvio.tv.ui.util.localizedGenreLabel
 import com.nuvio.tv.ui.util.recompositionHighlighter
+import com.nuvio.tv.ui.util.towardEnd
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListPrefetchStrategy
 import androidx.compose.foundation.lazy.LazyRow
@@ -180,6 +183,7 @@ private class DetailTapScroll {
 }
 
 private const val RAPID_DOWN_TAP_MS = 280L
+private const val LOADING_SKELETON_DELAY_MS = 300L
 private const val LEFT_GRADIENT_FADE_FRACTION = 0.78f
 
 private enum class PeopleSectionTab {
@@ -723,6 +727,11 @@ fun MetaDetailsScreen(
                         }
                     )
                 }
+                var showLoadingSkeleton by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    delay(LOADING_SKELETON_DELAY_MS)
+                    showLoadingSkeleton = true
+                }
                 val loadingTrailerRendering = loadingTrailerUrl != null &&
                     rootBackgroundTrailerController?.isRendering(loadingTrailerUrl) == true
                 val loadingBackdropAlpha by animateFloatAsState(
@@ -767,10 +776,21 @@ fun MetaDetailsScreen(
                                 .background(NuvioTheme.colors.Background)
                         )
                     }
-                    if (!(uiState.isTrailerPlaying && loadingTrailerRendering)) {
-                        MetaDetailsSkeleton(
-                            backdropAware = !heroBackdropUrl.isNullOrBlank() || loadingTrailerUrl != null
-                        )
+                    if (showLoadingSkeleton && !(uiState.isTrailerPlaying && loadingTrailerRendering)) {
+                        val skeletonAlpha = remember { Animatable(0f) }
+                        LaunchedEffect(Unit) {
+                            skeletonAlpha.animateTo(1f, tween(durationMillis = NuvioMotion.tokens.durations.overlay))
+                        }
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                alpha = skeletonAlpha.value
+                                compositingStrategy = CompositingStrategy.ModulateAlpha
+                            }
+                        ) {
+                            MetaDetailsSkeleton(
+                                backdropAware = !heroBackdropUrl.isNullOrBlank() || loadingTrailerUrl != null
+                            )
+                        }
                     }
                 }
             }
@@ -2829,6 +2849,7 @@ private fun MetaDetailsContent(
             if (showEpisodesRow) {
                 item(key = "episodes", contentType = "episodes") {
                     val seasonOrder = remember(seasons) { seasonTabOrder(seasons) }
+                    val seasonSlideRtl = isRtlLayout()
                     AnimatedContent(
                         targetState = SeasonEpisodes(selectedSeason, episodesForSeason),
                         contentKey = { it.season },
@@ -2836,9 +2857,9 @@ private fun MetaDetailsContent(
                             val from = seasonOrder.indexOf(initialState.season)
                             val to = seasonOrder.indexOf(targetState.season)
                             val direction = if (to >= from) 1 else -1
-                            val enter = slideInHorizontally(NuvioMotion.mediumTween()) { width -> direction * width / 4 } +
+                            val enter = slideInHorizontally(NuvioMotion.mediumTween()) { width -> (direction * width / 4).towardEnd(seasonSlideRtl) } +
                                 fadeIn(NuvioMotion.mediumTween())
-                            val exit = slideOutHorizontally(NuvioMotion.mediumTween()) { width -> -direction * width / 4 } +
+                            val exit = slideOutHorizontally(NuvioMotion.mediumTween()) { width -> (-direction * width / 4).towardEnd(seasonSlideRtl) } +
                                 fadeOut(NuvioMotion.focusTween())
                             enter togetherWith exit using SizeTransform(clip = false)
                         },
