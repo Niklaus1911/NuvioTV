@@ -225,6 +225,30 @@ private fun ModernContinueWatchingRowItem(
     )
 }
 
+// Keep theme-dependent drawing resources shared by the cards in one row.
+// The modifier creates separate draw nodes and caches for each card size.
+@OptIn(ExperimentalTvMaterial3Api::class)
+private class ModernPosterStyle(
+    val shape: RoundedCornerShape,
+    val focusedBorder: Border,
+    val depth: Modifier
+)
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun rememberModernPosterStyle(cornerRadius: Dp): ModernPosterStyle {
+    val ring = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs)
+    val depth = LocalCardDepthStyle.current
+    return remember(cornerRadius, ring, depth) {
+        val shape = RoundedCornerShape(cornerRadius)
+        ModernPosterStyle(
+            shape = shape,
+            focusedBorder = Border(border = ring, shape = shape),
+            depth = Modifier.nuvioCardDepth(shape, CardDepthSurface.POSTERS, depth)
+        )
+    }
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun ModernCatalogRowItem(
@@ -238,7 +262,7 @@ private fun ModernCatalogRowItem(
     alwaysShowLandscapeClearlogo: Boolean = false,
     showLabels: Boolean,
     placeholderShimmerOffsetState: State<Float>?,
-    posterCardCornerRadius: Dp,
+    posterStyle: ModernPosterStyle,
     portraitCatalogCardWidth: Dp,
     portraitCatalogCardHeight: Dp,
     landscapeCatalogCardWidth: Dp,
@@ -413,7 +437,7 @@ private fun ModernCatalogRowItem(
         alwaysShowLandscapeClearlogo = alwaysShowLandscapeClearlogo,
         showLabels = showLabels,
         placeholderShimmerOffsetState = placeholderShimmerOffsetState,
-        cardCornerRadius = posterCardCornerRadius,
+        posterStyle = posterStyle,
         cardWidth = cardMetrics.width,
         cardHeight = cardMetrics.height,
         modifier = modifier,
@@ -935,6 +959,7 @@ internal fun ModernRowSection(
                 null
             }
 
+            val posterStyle = rememberModernPosterStyle(posterCardCornerRadius)
             LazyRow(
                 state = rowListState,
                 modifier = Modifier
@@ -1043,7 +1068,7 @@ internal fun ModernRowSection(
                                 alwaysShowLandscapeClearlogo = alwaysShowLandscapeClearlogo,
                                 showLabels = showLabels,
                                 placeholderShimmerOffsetState = placeholderShimmerOffsetState,
-                                posterCardCornerRadius = posterCardCornerRadius,
+                                posterStyle = posterStyle,
                                 focusedPosterBackdropTrailerMuted = focusedPosterBackdropTrailerMuted,
                                 effectiveExpandEnabled = effectiveExpandEnabled,
                                 effectiveAutoplayEnabled = effectiveAutoplayEnabled,
@@ -1094,7 +1119,7 @@ private fun ModernCarouselCard(
     alwaysShowLandscapeClearlogo: Boolean = false,
     showLabels: Boolean,
     placeholderShimmerOffsetState: State<Float>? = null,
-    cardCornerRadius: Dp,
+    posterStyle: ModernPosterStyle,
     cardWidth: Dp,
     cardHeight: Dp,
     focusedPosterBackdropExpandEnabled: Boolean,
@@ -1116,8 +1141,6 @@ private fun ModernCarouselCard(
     onTrailerEnded: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cardShape = remember(cardCornerRadius) { RoundedCornerShape(cardCornerRadius) }
-    val cardDepthStyle = LocalCardDepthStyle.current
     val context = LocalContext.current
     val density = LocalDensity.current
     val expandedCardWidth = if (useLandscapeOverlayTreatment) {
@@ -1304,15 +1327,7 @@ private fun ModernCarouselCard(
     var longPressTriggered by remember { mutableStateOf(false) }
     val longPressKeyTracker = rememberLongPressKeyTracker()
     val backgroundCardColor = NuvioTheme.colors.BackgroundCard
-    val focusRingBorder = NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs)
-    val titleMedium = MaterialTheme.typography.titleMedium
     val backgroundPainter = remember(backgroundCardColor) { ColorPainter(backgroundCardColor) }
-    val focusedBorder = remember(cardShape, focusRingBorder) {
-        Border(
-            border = focusRingBorder,
-            shape = cardShape
-        )
-    }
     val isFastScrollingState = LocalFastScrollActive.current
     val loadedCover = if (isCollectionFolder) {
         remember(imageModel) { mutableStateOf<Image?>(null) }
@@ -1328,12 +1343,6 @@ private fun ModernCarouselCard(
         )
         else -> Glow.None
     }
-    val titleStyle = remember(titleMedium) {
-        titleMedium.copy(fontWeight = FontWeight.Medium)
-    }
-    val titleSmall = MaterialTheme.typography.titleSmall
-    val labelTitleStyle = remember(titleSmall) { titleSmall.posterTitleStyle() }
-
     val cardBaseModifier = (if (showLabels) {
         Modifier.fillMaxWidth()
     } else {
@@ -1382,12 +1391,6 @@ private fun ModernCarouselCard(
             }
             false
         }
-    val cardDepthModifier = Modifier.nuvioCardDepth(
-        shape = cardShape,
-        surface = CardDepthSurface.POSTERS,
-        style = cardDepthStyle
-    )
-
     val renderCard: @Composable () -> Unit = {
         LightweightBoxCard(
             onClick = {
@@ -1398,12 +1401,12 @@ private fun ModernCarouselCard(
                 }
             },
             modifier = cardBaseModifier,
-            shape = cardShape,
+            shape = posterStyle.shape,
             containerColor = backgroundCardColor,
-            focusedBorder = focusedBorder,
+            focusedBorder = posterStyle.focusedBorder,
             focusedGlow = cardFocusGlow,
             suppressFocusChrome = isFastScrollingState,
-            contentModifier = cardDepthModifier
+            contentModifier = posterStyle.depth
         ) {
             val isPlaceholderItem = item.imageUrl.isPlaceholder()
             val hasOverlayMedia = !focusGifUrl.isNullOrBlank() || shouldPlayTrailerInCard
@@ -1528,8 +1531,12 @@ private fun ModernCarouselCard(
                     alignment = Alignment.CenterStart
                 )
             } else if ((useLandscapeOverlayTreatment || isBackdropExpanded) && !isCollectionFolder && !(useLandscapeAsExpanded && !trailerFirstFrameRendered) && (effectiveIgnoreLandscapePoster || item.metaPreview?.landscapePoster.isNullOrBlank() || customPosterLoadFailed)) {
-                val overlayTitleStyle = remember(item.title, titleStyle) {
-                    titleStyle.copy(textDirection = item.title.contentTextDirection())
+                val titleMedium = MaterialTheme.typography.titleMedium
+                val overlayTitleStyle = remember(item.title, titleMedium) {
+                    titleMedium.copy(
+                        fontWeight = FontWeight.Medium,
+                        textDirection = item.title.contentTextDirection()
+                    )
                 }
                 NuvioFastText(
                     text = item.title,
@@ -1570,8 +1577,9 @@ private fun ModernCarouselCard(
         ) {
             renderCard()
             if (item.title.isNotBlank()) {
-                val resolvedLabelTitleStyle = remember(item.title, labelTitleStyle) {
-                    labelTitleStyle.copy(textDirection = item.title.contentTextDirection())
+                val titleSmall = MaterialTheme.typography.titleSmall
+                val resolvedLabelTitleStyle = remember(item.title, titleSmall) {
+                    titleSmall.posterTitleStyle().copy(textDirection = item.title.contentTextDirection())
                 }
                 val labelSmallStyle = MaterialTheme.typography.labelSmall
                 val labelHorizontalPadding = NuvioTheme.spacing.xs
