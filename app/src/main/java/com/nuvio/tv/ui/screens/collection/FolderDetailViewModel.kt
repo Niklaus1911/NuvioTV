@@ -15,7 +15,6 @@ import com.nuvio.tv.data.trailer.TrailerService
 import com.nuvio.tv.data.local.CollectionsDataStore
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.domain.model.AddonCatalogCollectionSource
-import com.nuvio.tv.domain.model.Addon
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.CollectionSource
 import com.nuvio.tv.domain.model.CollectionFolder
@@ -139,10 +138,6 @@ class FolderDetailViewModel @Inject constructor(
     private val backgroundTrailerController: com.nuvio.tv.core.player.BackgroundTrailerController,
     val posterOptions: com.nuvio.tv.ui.components.posteroptions.PosterOptionsController
 ) : ViewModel() {
-
-    companion object {
-        private val YEAR_REGEX = Regex("\\b(19|20)\\d{2}\\b")
-    }
 
     private val collectionId: String = savedStateHandle["collectionId"] ?: ""
     private val folderId: String = savedStateHandle["folderId"] ?: ""
@@ -268,26 +263,6 @@ class FolderDetailViewModel @Inject constructor(
             val addons = addonRepository.getInstalledAddons().first().enabledAddons()
             val layout = layoutPreferenceDataStore.readFolderDetailLayoutSnapshot()
             val homeLayout = layout.selectedLayout
-            val homeImdbRatingsVisibility = layout.homeImdbRatingsVisibility
-            val posterLabelsEnabled = layout.posterLabelsEnabled
-            val modernPosterLabelsEnabled = layout.modernPosterLabelsEnabled
-            val catalogAddonNameEnabled = layout.catalogAddonNameEnabled
-            val catalogTypeSuffixEnabled = layout.catalogTypeSuffixEnabled
-            val hideUnreleasedContent = layout.hideUnreleasedContent
-            val showFullReleaseDate = layout.showFullReleaseDate
-            val modernLandscapePosters = layout.modernLandscapePostersEnabled
-            val modernFullScreenBackdrop = layout.modernHeroFullScreenBackdropEnabled
-            val alwaysShowLandscapeClearlogo = layout.alwaysShowLandscapeClearlogo
-            val heroDescriptionAutoScrollEnabled = layout.heroDescriptionAutoScrollEnabled
-            val focusedPosterBackdropExpandEnabled = layout.focusedPosterBackdropExpandEnabled
-            val focusedPosterBackdropExpandDelaySeconds = layout.focusedPosterBackdropExpandDelaySeconds
-            val focusedPosterBackdropTrailerEnabled = layout.focusedPosterBackdropTrailerEnabled
-            val focusedPosterBackdropTrailerMuted = layout.focusedPosterBackdropTrailerMuted
-            val focusedPosterBackdropTrailerPlaybackTarget = layout.focusedPosterBackdropTrailerPlaybackTarget
-            val classicFocusGradientEnabled = layout.classicFocusGradientEnabled
-            val posterCardWidthDp = layout.posterCardWidthDp
-            val posterCardHeightDp = layout.posterCardHeightDp
-            val posterCardCornerRadiusDp = layout.posterCardCornerRadiusDp
             val showAll = (collection?.showAllTab ?: true) && folder.sources.size >= 2
 
             val viewMode = collection?.viewMode ?: FolderViewMode.TABBED_GRID
@@ -369,27 +344,27 @@ class FolderDetailViewModel @Inject constructor(
                     collectionTitle = collection?.title ?: "",
                     viewMode = viewMode,
                     homeLayout = homeLayout,
-                    homeImdbRatingsVisibility = homeImdbRatingsVisibility,
-                    posterLabelsEnabled = posterLabelsEnabled,
-                    modernPosterLabelsEnabled = modernPosterLabelsEnabled,
-                    catalogAddonNameEnabled = catalogAddonNameEnabled,
-                    catalogTypeSuffixEnabled = catalogTypeSuffixEnabled,
-                    hideUnreleasedContent = hideUnreleasedContent,
-                    showFullReleaseDate = showFullReleaseDate,
-                    modernLandscapePostersEnabled = modernLandscapePosters,
-                    modernHeroFullScreenBackdropEnabled = modernFullScreenBackdrop,
-                    alwaysShowLandscapeClearlogo = alwaysShowLandscapeClearlogo,
-                    heroDescriptionAutoScrollEnabled = heroDescriptionAutoScrollEnabled,
-                    focusedPosterBackdropExpandEnabled = focusedPosterBackdropExpandEnabled,
-                    focusedPosterBackdropExpandDelaySeconds = focusedPosterBackdropExpandDelaySeconds,
-                    focusedPosterBackdropTrailerEnabled = focusedPosterBackdropTrailerEnabled &&
+                    homeImdbRatingsVisibility = layout.homeImdbRatingsVisibility,
+                    posterLabelsEnabled = layout.posterLabelsEnabled,
+                    modernPosterLabelsEnabled = layout.modernPosterLabelsEnabled,
+                    catalogAddonNameEnabled = layout.catalogAddonNameEnabled,
+                    catalogTypeSuffixEnabled = layout.catalogTypeSuffixEnabled,
+                    hideUnreleasedContent = layout.hideUnreleasedContent,
+                    showFullReleaseDate = layout.showFullReleaseDate,
+                    modernLandscapePostersEnabled = layout.modernLandscapePostersEnabled,
+                    modernHeroFullScreenBackdropEnabled = layout.modernHeroFullScreenBackdropEnabled,
+                    alwaysShowLandscapeClearlogo = layout.alwaysShowLandscapeClearlogo,
+                    heroDescriptionAutoScrollEnabled = layout.heroDescriptionAutoScrollEnabled,
+                    focusedPosterBackdropExpandEnabled = layout.focusedPosterBackdropExpandEnabled,
+                    focusedPosterBackdropExpandDelaySeconds = layout.focusedPosterBackdropExpandDelaySeconds,
+                    focusedPosterBackdropTrailerEnabled = layout.focusedPosterBackdropTrailerEnabled &&
                         AppFeaturePolicy.inAppTrailerPlaybackEnabled,
-                    focusedPosterBackdropTrailerMuted = focusedPosterBackdropTrailerMuted,
-                    focusedPosterBackdropTrailerPlaybackTarget = focusedPosterBackdropTrailerPlaybackTarget,
-                    classicFocusGradientEnabled = classicFocusGradientEnabled && homeLayout == HomeLayout.CLASSIC,
-                    posterCardWidthDp = posterCardWidthDp,
-                    posterCardHeightDp = posterCardHeightDp,
-                    posterCardCornerRadiusDp = posterCardCornerRadiusDp,
+                    focusedPosterBackdropTrailerMuted = layout.focusedPosterBackdropTrailerMuted,
+                    focusedPosterBackdropTrailerPlaybackTarget = layout.focusedPosterBackdropTrailerPlaybackTarget,
+                    classicFocusGradientEnabled = layout.classicFocusGradientEnabled && homeLayout == HomeLayout.CLASSIC,
+                    posterCardWidthDp = layout.posterCardWidthDp,
+                    posterCardHeightDp = layout.posterCardHeightDp,
+                    posterCardCornerRadiusDp = layout.posterCardCornerRadiusDp,
                     tabs = tabs,
                     isLoading = false
                 )
@@ -402,7 +377,7 @@ class FolderDetailViewModel @Inject constructor(
             rebuildFollowLayoutState()
 
             folder.sources.forEachIndexed { index, source ->
-                loadSourceForTab(index + tabOffset, source, addons)
+                loadSourceForTab(index + tabOffset, source)
             }
         }
     }
@@ -764,21 +739,17 @@ class FolderDetailViewModel @Inject constructor(
         return result
     }
 
-    private fun loadSourceForTab(tabIndex: Int, source: CollectionSource, preloadedAddons: List<Addon>? = null) {
+    private fun loadSourceForTab(tabIndex: Int, source: CollectionSource) {
         when (source) {
-            is AddonCatalogCollectionSource -> loadAddonCatalogForTab(tabIndex, source, preloadedAddons)
+            is AddonCatalogCollectionSource -> loadAddonCatalogForTab(tabIndex, source)
             is TmdbCollectionSource -> loadTmdbSourceForTab(tabIndex, source, page = 1, append = false)
             is TraktCollectionSource -> loadTraktSourceForTab(tabIndex, source, page = 1, append = false)
         }
     }
 
-    private fun loadAddonCatalogForTab(
-        tabIndex: Int,
-        source: AddonCatalogCollectionSource,
-        preloadedAddons: List<Addon>? = null
-    ) {
+    private fun loadAddonCatalogForTab(tabIndex: Int, source: AddonCatalogCollectionSource) {
         viewModelScope.launch {
-            val addons = preloadedAddons ?: addonRepository.getInstalledAddons().first().enabledAddons()
+            val addons = addonRepository.getInstalledAddons().first().enabledAddons()
             val addon = addons.find { it.id == source.addonId }
 
             if (addon == null) {
@@ -1557,7 +1528,7 @@ class FolderDetailViewModel @Inject constructor(
 
     private fun extractYear(releaseInfo: String?): String? {
         if (releaseInfo.isNullOrBlank()) return null
-        return YEAR_REGEX.find(releaseInfo)?.value
+        return Regex("\\b(19|20)\\d{2}\\b").find(releaseInfo)?.value
     }
 
     private fun publishEnrichedPreview(itemId: String, item: MetaPreview) {

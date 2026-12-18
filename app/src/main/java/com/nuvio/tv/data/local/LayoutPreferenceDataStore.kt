@@ -191,7 +191,7 @@ class LayoutPreferenceDataStore @Inject constructor(
         value?.takeIf { it > 0 } ?: defaultValue
 
     internal suspend fun readFolderDetailLayoutSnapshot(): FolderDetailLayoutSnapshot {
-        val prefs = store().data.first()
+        val prefs = profileFlow { it }.first()
         val layoutName = prefs[layoutKey] ?: HomeLayout.MODERN.name
         val storedTrailerTarget = prefs[focusedPosterBackdropTrailerPlaybackTargetKey]
             ?: FocusedPosterTrailerPlaybackTarget.HERO_MEDIA.name

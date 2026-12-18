@@ -14,7 +14,9 @@ import io.mockk.every
 import io.mockk.mockk
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -27,37 +29,7 @@ class LayoutPreferenceDataStoreFolderDetailSnapshotTest {
 
     @Test
     fun `empty preferences match every individual flow and read once`() = runBlocking {
-        val (layout, dataReads) = layout(emptyPreferences())
-
-        val expected = listOf(
-            layout.selectedLayout.first(), layout.homeImdbRatingsVisibility.first(),
-            layout.posterLabelsEnabled.first(), layout.modernPosterLabelsEnabled.first(),
-            layout.catalogAddonNameEnabled.first(), layout.catalogTypeSuffixEnabled.first(),
-            layout.hideUnreleasedContent.first(), layout.showFullReleaseDate.first(),
-            layout.modernLandscapePostersEnabled.first(), layout.modernHeroFullScreenBackdropEnabled.first(),
-            layout.alwaysShowLandscapeClearlogo.first(), layout.heroDescriptionAutoScrollEnabled.first(),
-            layout.focusedPosterBackdropExpandEnabled.first(), layout.focusedPosterBackdropExpandDelaySeconds.first(),
-            layout.focusedPosterBackdropTrailerEnabled.first(), layout.focusedPosterBackdropTrailerMuted.first(),
-            layout.focusedPosterBackdropTrailerPlaybackTarget.first(), layout.classicFocusGradientEnabled.first(),
-            layout.posterCardWidthDp.first(), layout.posterCardHeightDp.first(), layout.posterCardCornerRadiusDp.first()
-        )
-        assertEquals(21, dataReads.getAndSet(0))
-
-        val snapshot = layout.readFolderDetailLayoutSnapshot()
-
-        assertEquals(expected, listOf(
-            snapshot.selectedLayout, snapshot.homeImdbRatingsVisibility,
-            snapshot.posterLabelsEnabled, snapshot.modernPosterLabelsEnabled,
-            snapshot.catalogAddonNameEnabled, snapshot.catalogTypeSuffixEnabled,
-            snapshot.hideUnreleasedContent, snapshot.showFullReleaseDate,
-            snapshot.modernLandscapePostersEnabled, snapshot.modernHeroFullScreenBackdropEnabled,
-            snapshot.alwaysShowLandscapeClearlogo, snapshot.heroDescriptionAutoScrollEnabled,
-            snapshot.focusedPosterBackdropExpandEnabled, snapshot.focusedPosterBackdropExpandDelaySeconds,
-            snapshot.focusedPosterBackdropTrailerEnabled, snapshot.focusedPosterBackdropTrailerMuted,
-            snapshot.focusedPosterBackdropTrailerPlaybackTarget, snapshot.classicFocusGradientEnabled,
-            snapshot.posterCardWidthDp, snapshot.posterCardHeightDp, snapshot.posterCardCornerRadiusDp
-        ))
-        assertEquals(1, dataReads.get())
+        assertSnapshotMatchesFlows(emptyPreferences())
     }
 
     @Test
@@ -86,31 +58,75 @@ class LayoutPreferenceDataStoreFolderDetailSnapshotTest {
             this[intPreferencesKey("poster_card_height_dp")] = 301
             this[intPreferencesKey("poster_card_corner_radius_dp")] = 17
         }.toPreferences()
-        val (layout, dataReads) = layout(prefs)
+        assertSnapshotMatchesFlows(prefs)
+    }
 
-        val snapshot = layout.readFolderDetailLayoutSnapshot()
+    @Test
+    fun `invalid stored values use the same fallbacks as individual flows`() = runBlocking {
+        val prefs = emptyPreferences().toMutablePreferences().apply {
+            this[stringPreferencesKey("selected_layout")] = "unknown"
+            this[stringPreferencesKey("home_imdb_ratings_visibility")] = "unknown"
+            this[stringPreferencesKey("focused_poster_backdrop_trailer_playback_target")] = "unknown"
+            this[intPreferencesKey("poster_card_width_dp")] = 0
+            this[intPreferencesKey("poster_card_height_dp")] = -1
+        }.toPreferences()
+        assertSnapshotMatchesFlows(prefs)
+    }
 
-        assertEquals(HomeLayout.CLASSIC, snapshot.selectedLayout)
-        assertEquals(HomeImdbRatingsVisibility.HIDE_ALL, snapshot.homeImdbRatingsVisibility)
-        assertEquals(false, snapshot.posterLabelsEnabled)
-        assertEquals(true, snapshot.modernPosterLabelsEnabled)
-        assertEquals(false, snapshot.catalogAddonNameEnabled)
-        assertEquals(false, snapshot.catalogTypeSuffixEnabled)
-        assertEquals(true, snapshot.hideUnreleasedContent)
-        assertEquals(false, snapshot.showFullReleaseDate)
-        assertEquals(true, snapshot.modernLandscapePostersEnabled)
-        assertEquals(true, snapshot.modernHeroFullScreenBackdropEnabled)
-        assertEquals(true, snapshot.alwaysShowLandscapeClearlogo)
-        assertEquals(true, snapshot.heroDescriptionAutoScrollEnabled)
-        assertEquals(false, snapshot.focusedPosterBackdropExpandEnabled)
-        assertEquals(0, snapshot.focusedPosterBackdropExpandDelaySeconds)
-        assertEquals(true, snapshot.focusedPosterBackdropTrailerEnabled)
-        assertEquals(false, snapshot.focusedPosterBackdropTrailerMuted)
-        assertEquals(FocusedPosterTrailerPlaybackTarget.EXPANDED_CARD, snapshot.focusedPosterBackdropTrailerPlaybackTarget)
-        assertEquals(true, snapshot.classicFocusGradientEnabled)
-        assertEquals(201, snapshot.posterCardWidthDp)
-        assertEquals(301, snapshot.posterCardHeightDp)
-        assertEquals(17, snapshot.posterCardCornerRadiusDp)
+    @Test
+    fun `switching profiles while the read is pending uses the new profile`() = runBlocking {
+        val activeProfile = MutableStateFlow(1)
+        val pending = MutableSharedFlow<Preferences>()
+        val prefs = emptyPreferences().toMutablePreferences().apply {
+            this[stringPreferencesKey("selected_layout")] = HomeLayout.CLASSIC.name
+        }.toPreferences()
+        val firstStore = mockk<DataStore<Preferences>>()
+        val secondStore = mockk<DataStore<Preferences>>()
+        every { firstStore.data } returns pending
+        every { secondStore.data } returns flowOf(prefs)
+        val factory = mockk<ProfileDataStoreFactory>()
+        every { factory.get(1, "layout_settings") } returns firstStore
+        every { factory.get(2, "layout_settings") } returns secondStore
+        val profileManager = mockk<ProfileManager>()
+        every { profileManager.activeProfileId } returns activeProfile
+        val layout = LayoutPreferenceDataStore(factory, profileManager)
+
+        withTimeout(5_000) {
+            val snapshot = async { layout.readFolderDetailLayoutSnapshot() }
+            // Two eager settings flows and the pending folder read.
+            pending.subscriptionCount.first { it == 3 }
+            activeProfile.value = 2
+            assertEquals(HomeLayout.CLASSIC, snapshot.await().selectedLayout)
+        }
+    }
+
+    private suspend fun assertSnapshotMatchesFlows(preferences: Preferences) {
+        val (layout, dataReads) = layout(preferences)
+        val expected = FolderDetailLayoutSnapshot(
+            selectedLayout = layout.selectedLayout.first(),
+            homeImdbRatingsVisibility = layout.homeImdbRatingsVisibility.first(),
+            posterLabelsEnabled = layout.posterLabelsEnabled.first(),
+            modernPosterLabelsEnabled = layout.modernPosterLabelsEnabled.first(),
+            catalogAddonNameEnabled = layout.catalogAddonNameEnabled.first(),
+            catalogTypeSuffixEnabled = layout.catalogTypeSuffixEnabled.first(),
+            hideUnreleasedContent = layout.hideUnreleasedContent.first(),
+            showFullReleaseDate = layout.showFullReleaseDate.first(),
+            modernLandscapePostersEnabled = layout.modernLandscapePostersEnabled.first(),
+            modernHeroFullScreenBackdropEnabled = layout.modernHeroFullScreenBackdropEnabled.first(),
+            alwaysShowLandscapeClearlogo = layout.alwaysShowLandscapeClearlogo.first(),
+            heroDescriptionAutoScrollEnabled = layout.heroDescriptionAutoScrollEnabled.first(),
+            focusedPosterBackdropExpandEnabled = layout.focusedPosterBackdropExpandEnabled.first(),
+            focusedPosterBackdropExpandDelaySeconds = layout.focusedPosterBackdropExpandDelaySeconds.first(),
+            focusedPosterBackdropTrailerEnabled = layout.focusedPosterBackdropTrailerEnabled.first(),
+            focusedPosterBackdropTrailerMuted = layout.focusedPosterBackdropTrailerMuted.first(),
+            focusedPosterBackdropTrailerPlaybackTarget = layout.focusedPosterBackdropTrailerPlaybackTarget.first(),
+            classicFocusGradientEnabled = layout.classicFocusGradientEnabled.first(),
+            posterCardWidthDp = layout.posterCardWidthDp.first(),
+            posterCardHeightDp = layout.posterCardHeightDp.first(),
+            posterCardCornerRadiusDp = layout.posterCardCornerRadiusDp.first()
+        )
+        assertEquals(21, dataReads.getAndSet(0))
+        assertEquals(expected, layout.readFolderDetailLayoutSnapshot())
         assertEquals(1, dataReads.get())
     }
 
