@@ -444,13 +444,17 @@ internal fun ModernHomeRowsList(
                         }
                     }
                 }
-                val rowBottomPx = remember { mutableFloatStateOf(Float.MAX_VALUE) }
+                // Rows outside the fade band keep the same alpha as they move.
+                val rowAlpha = remember { mutableFloatStateOf(1f) }
                 Box(
                     modifier = Modifier
-                        .onPlaced { rowBottomPx.floatValue = it.positionInParent().y + it.size.height }
+                        .onPlaced {
+                            val bottom = it.positionInParent().y + it.size.height
+                            val visible = (bottom / rowFadeDistancePx).coerceIn(0f, 1f)
+                            rowAlpha.floatValue = visible * visible
+                        }
                         .graphicsLayer {
-                            val visible = (rowBottomPx.floatValue / rowFadeDistancePx).coerceIn(0f, 1f)
-                            alpha = visible * visible
+                            alpha = rowAlpha.floatValue
                             compositingStrategy = CompositingStrategy.ModulateAlpha
                         }
                 ) {
