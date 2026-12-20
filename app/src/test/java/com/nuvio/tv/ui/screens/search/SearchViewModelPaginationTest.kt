@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -60,6 +61,75 @@ class SearchViewModelPaginationTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `live search reuses a ready suggestion and pages from the raw cursor`() = runTest {
+        val repository = RecordingCatalogRepository(returnedPageSize = 50)
+        val viewModel = newViewModel(repository)
+
+        viewModel.onEvent(SearchEvent.QueryChanged("wolf"))
+        advanceTimeBy(349)
+        assertEquals(listOf("wolf"), viewModel.uiState.value.suggestions)
+        assertTrue(viewModel.uiState.value.catalogRows.isEmpty())
+        advanceTimeBy(1)
+        runCurrent()
+        assertEquals("wolf", viewModel.uiState.value.catalogRows.single().items.single().name)
+        assertFalse(viewModel.uiState.value.isSearching)
+
+        viewModel.onEvent(SearchEvent.LoadMoreCatalog(CATALOG_ID, ADDON_ID, "movie"))
+        advanceUntilIdle()
+        assertEquals(listOf(0, 50), repository.skips)
+    }
+
+    @Test
+    fun `a ready series page appears while movies load and the final rows keep manifest order`() = runTest {
+        val repository = RecordingCatalogRepository(movieDelayMs = 500)
+        val types = listOf(ContentType.MOVIE, ContentType.SERIES)
+        val viewModel = newViewModel(repository, types = types)
+        viewModel.onEvent(SearchEvent.QueryChanged("wolf"))
+        advanceTimeBy(351)
+        assertEquals(listOf("movie", "series", "movie"), repository.requestTypes)
+        val rows = viewModel.uiState.value.catalogRows
+        assertTrue(rows.first().isLoading)
+        assertEquals("wolf", rows.last().items.single().name)
+        viewModel.onEvent(SearchEvent.SubmitSearch)
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.isSearching)
+        assertEquals(types, viewModel.uiState.value.catalogRows.map { it.type })
+        assertTrue(viewModel.uiState.value.catalogRows.none { it.isLoading })
+        assertEquals(3, repository.skips.size)
+    }
+
+    @Test
+    fun `a changed addon URL discards the suggested page`() = runTest {
+        val repository = RecordingCatalogRepository()
+        var url = "https://first.test"
+        val viewModel = newViewModel(repository, addonUrl = { url })
+        viewModel.onEvent(SearchEvent.QueryChanged("wolf"))
+        advanceTimeBy(250)
+        url = "https://second.test"
+        advanceUntilIdle()
+
+        assertEquals(listOf(0, 0), repository.skips)
+        assertEquals(url, viewModel.uiState.value.catalogRows.single().addonBaseUrl)
+    }
+
+    @Test
+    fun `a failed suggestion is fetched again and retry bypasses the ready page`() = runTest {
+        val repository = RecordingCatalogRepository(failFirstRequest = true)
+        val viewModel = newViewModel(repository)
+        viewModel.onEvent(SearchEvent.QueryChanged("wolf"))
+        advanceUntilIdle()
+        assertEquals(listOf(0, 0), repository.skips)
+        assertEquals("wolf", viewModel.uiState.value.catalogRows.single().items.single().name)
+
+        viewModel.onEvent(SearchEvent.QueryChanged("alpha"))
+        advanceUntilIdle()
+        viewModel.onEvent(SearchEvent.Retry)
+        advanceUntilIdle()
+        assertEquals(listOf(0, 0, 0, 0), repository.skips)
+        assertEquals("alpha", viewModel.uiState.value.catalogRows.single().items.single().name)
     }
 
     @Test
@@ -131,10 +201,13 @@ class SearchViewModelPaginationTest {
     /** Answers every query, recording what it was asked for and paging indefinitely. */
     private class RecordingCatalogRepository(
         private val pageDelayMs: Long = 0L,
-        private val returnedPageSize: Int = 100
+        private val returnedPageSize: Int = 100,
+        private val movieDelayMs: Long = 0L,
+        private val failFirstRequest: Boolean = false
     ) : CatalogRepository {
         val queries = mutableListOf<String>()
         val skips = mutableListOf<Int>()
+        val requestTypes = mutableListOf<String>()
 
         override fun getCatalog(
             addonBaseUrl: String,
@@ -151,12 +224,26 @@ class SearchViewModelPaginationTest {
         ): Flow<NetworkResult<CatalogRow>> = flow {
             val query = extraArgs["search"].orEmpty()
             skips.add(skip)
+            requestTypes.add(type)
             emit(NetworkResult.Loading)
+            if (type == "movie") delay(movieDelayMs)
+            if (skips.size == 1 && failFirstRequest) {
+                emit(NetworkResult.Error("offline"))
+                return@flow
+            }
             if (skip > 0) {
                 queries.add(query)
                 if (pageDelayMs > 0) delay(pageDelayMs)
             }
-            emit(NetworkResult.Success(row(catalogId, query, skip)))
+            val page = row(catalogId, query, skip).copy(
+                addonBaseUrl = addonBaseUrl,
+                type = ContentType.fromString(type),
+                rawType = type,
+                supportsSkip = supportsSkip,
+                hasMore = supportsSkip,
+                skipStep = skipStep
+            )
+            emit(NetworkResult.Success(page))
         }
 
         private fun row(catalogId: String, query: String, skip: Int): CatalogRow = CatalogRow(
@@ -187,8 +274,8 @@ class SearchViewModelPaginationTest {
         )
     }
 
-    private class SingleAddonRepository(private val addon: Addon) : AddonRepository {
-        override fun getInstalledAddons(): Flow<List<Addon>> = flowOf(listOf(addon))
+    private class SingleAddonRepository(private val addon: () -> Addon) : AddonRepository {
+        override fun getInstalledAddons(): Flow<List<Addon>> = flowOf(listOf(addon()))
         override suspend fun fetchAddon(baseUrl: String): NetworkResult<Addon> = error("unused")
         override suspend fun addAddon(url: String) = error("unused")
         override suspend fun removeAddon(url: String) = error("unused")
@@ -198,7 +285,9 @@ class SearchViewModelPaginationTest {
 
     private fun newViewModel(
         repository: CatalogRepository,
-        discoverLocation: DiscoverLocation = DiscoverLocation.OFF
+        discoverLocation: DiscoverLocation = DiscoverLocation.OFF,
+        types: List<ContentType> = listOf(ContentType.MOVIE),
+        addonUrl: () -> String = { "https://example.test" }
     ): SearchViewModel {
         val addon = Addon(
             id = ADDON_ID,
@@ -207,15 +296,15 @@ class SearchViewModelPaginationTest {
             description = null,
             logo = null,
             baseUrl = "https://example.test",
-            catalogs = listOf(
+            catalogs = types.map { type ->
                 CatalogDescriptor(
-                    type = ContentType.MOVIE,
+                    type = type,
                     id = CATALOG_ID,
                     name = CATALOG_ID,
                     extra = listOf(CatalogExtra(name = "search"), CatalogExtra(name = "skip"))
                 )
-            ),
-            types = listOf(ContentType.MOVIE),
+            },
+            types = types,
             resources = emptyList()
         )
 
@@ -239,7 +328,7 @@ class SearchViewModelPaginationTest {
         every { watchedSeries.fullyWatchedSeriesIds } returns MutableStateFlow(emptySet())
 
         return SearchViewModel(
-            addonRepository = SingleAddonRepository(addon),
+            addonRepository = SingleAddonRepository { addon.copy(baseUrl = addonUrl()) },
             catalogRepository = repository,
             metaRepository = mockk(relaxed = true),
             discoverSelectionDataStore = mockk(relaxed = true),

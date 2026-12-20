@@ -47,6 +47,8 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+private typealias SuggestionPages = Map<Pair<Addon, CatalogDescriptor>, CatalogRow>
+
 @HiltViewModel
 class SearchViewModel @Inject constructor(
     private val addonRepository: AddonRepository,
@@ -289,10 +291,11 @@ class SearchViewModel @Inject constructor(
         // every enabled addon catalog.
         liveSearchJob?.cancel()
         val trimmed = query.trim()
+        val pages = fetchSuggestions(trimmed)
         if (trimmed.length >= MIN_SEARCH_QUERY_LENGTH) {
             liveSearchJob = viewModelScope.launch {
                 kotlinx.coroutines.delay(LIVE_SEARCH_DEBOUNCE_MS)
-                performSearch(query, keepSuggestions = true)
+                performSearch(query, keepSuggestions = true, suggestionPages = pages.toMap())
             }
         } else {
             // Emptying the field has to retire the submitted query too. Leaving it set kept the
@@ -300,8 +303,6 @@ class SearchViewModel @Inject constructor(
             // searches, until the screen was rebuilt by navigating away and back.
             performSearch(query)
         }
-
-        fetchSuggestions(trimmed)
     }
 
     /** Match rank for [title], lower being better, or null when it does not match [queryLower]. */
@@ -352,21 +353,24 @@ class SearchViewModel @Inject constructor(
         return merged.toList()
     }
 
-    private fun fetchSuggestions(query: String) {
+    private fun fetchSuggestions(query: String): SuggestionPages {
         suggestionJob?.cancel()
 
         if (query.length < MIN_SEARCH_QUERY_LENGTH) {
             _uiState.update { it.copy(suggestions = emptyList()) }
-            return
+            return emptyMap()
         }
 
         // Already searched, so a fetch would repeat itself and the strip is current. Leave it
         // standing: live search submits as the user types, so typing a space between words
         // trims back to the submitted query and lands here mid-query.
         if (query == _uiState.value.submittedQuery.trim() && _uiState.value.catalogRows.isNotEmpty()) {
-            return
+            return emptyMap()
         }
 
+        // A single edit owns these pages. A later edit (even back to the same text)
+        // gets a fresh set, and submit and retry still take their own paths.
+        val pages = mutableMapOf<Pair<Addon, CatalogDescriptor>, CatalogRow>()
         suggestionJob = viewModelScope.launch {
             kotlinx.coroutines.delay(SUGGESTION_DEBOUNCE_MS)
 
@@ -390,20 +394,9 @@ class SearchViewModel @Inject constructor(
             val suggestionJobs = searchTargets.mapIndexed { catalogIndex, (addon, catalog) ->
                 launch {
                     try {
-                        catalogRepository.getCatalog(
-                            addonBaseUrl = addon.baseUrl,
-                            addonId = addon.id,
-                            addonName = addon.displayName,
-                            catalogId = catalog.id,
-                            catalogName = catalog.name,
-                            type = catalog.apiType,
-                            skip = 0,
-                            skipStep = 100,
-                            extraArgs = mapOf("search" to query),
-                            supportsSkip = false,
-                            posterScreen = com.nuvio.tv.core.poster.CustomPosterScreen.SEARCH
-                        ).collect { result ->
+                        firstSearchPage(addon, catalog, query).collect { result ->
                             if (result is NetworkResult.Success && _uiState.value.query.trim() == query) {
+                                pages[addon to catalog] = result.data
                                 val names = result.data.items.map { it.name }
                                 val previous = namesByCatalog.put(catalogIndex, names)
                                 // Catalog results arrive independently and are merged, so a batch
@@ -443,6 +436,7 @@ class SearchViewModel @Inject constructor(
                 _uiState.update { it.copy(suggestions = ranked) }
             }
         }
+        return pages
     }
 
     private fun submitSearch() {
@@ -531,7 +525,8 @@ class SearchViewModel @Inject constructor(
     private fun performSearch(
         rawQuery: String,
         rememberToHistory: Boolean = false,
-        keepSuggestions: Boolean = false
+        keepSuggestions: Boolean = false,
+        suggestionPages: SuggestionPages = emptyMap()
     ) {
         val query = rawQuery.trim()
         if (!keepSuggestions) {
@@ -627,8 +622,11 @@ class SearchViewModel @Inject constructor(
                 return@launch
             }
 
-            // Preserve addon manifest order.
-            searchTargets.forEach { (addon, catalog) ->
+            // Preserve manifest order and use only pages ready when the debounce ended.
+            // Slow, failed or changed targets still get a normal search request.
+            val remaining = mutableListOf<Pair<Addon, CatalogDescriptor>>()
+            searchTargets.forEach { target ->
+                val (addon, catalog) = target
                 val key = catalogKey(
                     addonId = addon.id,
                     addonBaseUrl = addon.baseUrl,
@@ -638,6 +636,8 @@ class SearchViewModel @Inject constructor(
                 if (key !in catalogOrder) {
                     catalogOrder.add(key)
                 }
+                val page = suggestionPages[target]
+                if (page == null) remaining += target else catalogsMap[key] = page
             }
 
             // Emit placeholder rows with shimmer items so the UI shows
@@ -692,12 +692,13 @@ class SearchViewModel @Inject constructor(
                 if (showingRealRows) state else state.copy(catalogRows = placeholderRows)
             }
 
-            val jobs = searchTargets.map { (addon, catalog) ->
+            pendingCatalogResponses = remaining.size
+            if (catalogsMap.isNotEmpty()) scheduleCatalogRowsUpdate()
+            val jobs = remaining.map { (addon, catalog) ->
                 launch {
                     loadCatalog(addon, catalog, query, generation)
                 }
             }
-            pendingCatalogResponses = jobs.size
             activeSearchJobs = jobs
 
             // Wait for all jobs to complete so we can stop showing the global loading state.
@@ -726,14 +727,7 @@ class SearchViewModel @Inject constructor(
         searchRunJob = job
     }
 
-    private suspend fun loadCatalog(
-        addon: Addon,
-        catalog: CatalogDescriptor,
-        query: String,
-        generation: Long
-    ) {
-        val supportsSkip = catalog.supportsExtra("skip")
-        val skipStep = catalog.skipStep()
+    private fun firstSearchPage(addon: Addon, catalog: CatalogDescriptor, query: String) =
         catalogRepository.getCatalog(
             addonBaseUrl = addon.baseUrl,
             addonId = addon.id,
@@ -742,11 +736,19 @@ class SearchViewModel @Inject constructor(
             catalogName = catalog.name,
             type = catalog.apiType,
             skip = 0,
-            skipStep = skipStep,
+            skipStep = catalog.skipStep(),
             extraArgs = mapOf("search" to query),
-            supportsSkip = supportsSkip,
+            supportsSkip = catalog.supportsExtra("skip"),
             posterScreen = com.nuvio.tv.core.poster.CustomPosterScreen.SEARCH
-        ).collect { result ->
+        )
+
+    private suspend fun loadCatalog(
+        addon: Addon,
+        catalog: CatalogDescriptor,
+        query: String,
+        generation: Long
+    ) {
+        firstSearchPage(addon, catalog, query).collect { result ->
             when (result) {
                 is NetworkResult.Success -> {
                     if (!isCurrentSearch(generation, query)) return@collect
