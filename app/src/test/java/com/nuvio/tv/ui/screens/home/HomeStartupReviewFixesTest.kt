@@ -36,6 +36,7 @@ import com.nuvio.tv.domain.model.stableKey
 import com.nuvio.tv.domain.repository.AddonRepository
 import com.nuvio.tv.domain.repository.CatalogRepository
 import com.nuvio.tv.domain.repository.WatchProgressRepository
+import com.nuvio.tv.testWatchProgress
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -379,6 +380,54 @@ class HomeStartupReviewFixesTest {
         cacheLoaded.complete(Unit)
         runCurrent()
         assertTrue(progressSubscriptions.get() > 0)
+    }
+
+    @Test
+    fun `completed episode artwork does not postpone a pending resume update`() = runHomeTest {
+        val resume = testWatchProgress("movie")
+        val finished = testWatchProgress("series", "series", season = 1, episode = 1, progressPercent = 100f)
+        val progress = MutableStateFlow(listOf(resume, finished))
+        val repository = defaultWatchProgressRepository().apply {
+            every { allProgress } returns progress
+        }
+        val viewModel = newViewModel(
+            watchProgressRepository = repository,
+            watchedSeriesStateHolder = mockk(relaxed = true)
+        )
+        // Stop at the first cache read so the test only measures when the cycle starts.
+        coEvery { viewModel.cwEnrichmentCache.getNextUpSnapshot(any()) } coAnswers {
+            kotlinx.coroutines.awaitCancellation()
+        }
+        viewModel.cwLastCycleStartedAtMs = 0L
+        viewModel.loadContinueWatchingPipeline()
+        advance(400)
+        progress.value = listOf(resume, finished.copy(poster = "poster.jpg", episodeTitle = "Pilot"))
+        advance(99)
+        assertEquals(0L, viewModel.cwLastCycleStartedAtMs)
+        advance(1)
+        assertTrue(viewModel.cwLastCycleStartedAtMs > 0L)
+    }
+
+    @Test
+    fun `Continue Watching still observes active artwork and all watch state changes`() {
+        val active = testWatchProgress("active")
+        val finished = testWatchProgress("series", "series", season = 1, episode = 1, progressPercent = 100f)
+        val rows = listOf(active, finished)
+        val decorated = finished.copy(
+            name = "Show", poster = "p", backdrop = "b", logo = "l", episodeTitle = "Pilot"
+        )
+        assertTrue(sameContinueWatchingProgress(rows, listOf(active, decorated)))
+        assertFalse(sameContinueWatchingProgress(rows, listOf(active.copy(poster = "new"), decorated)))
+        assertFalse(sameContinueWatchingProgress(rows, listOf(active.copy(position = 45_000L), decorated)))
+        assertFalse(sameContinueWatchingProgress(rows, listOf(active, decorated.copy(progressPercent = 30f))))
+        assertFalse(sameContinueWatchingProgress(rows, listOf(active, decorated.copy(episode = 2))))
+        assertFalse(sameContinueWatchingProgress(rows, listOf(active, decorated.copy(lastWatched = 9999L))))
+        assertFalse(sameContinueWatchingProgress(rows, listOf(active, decorated.copy(duration = 0L))))
+        assertFalse(sameContinueWatchingProgress(rows, rows.reversed()))
+        assertFalse(sameContinueWatchingProgress(rows, listOf(active)))
+
+        val openPlayback = finished.copy(isProviderPlaybackPosition = true)
+        assertFalse(sameContinueWatchingProgress(listOf(openPlayback), listOf(openPlayback.copy(poster = "new"))))
     }
 
     // endregion

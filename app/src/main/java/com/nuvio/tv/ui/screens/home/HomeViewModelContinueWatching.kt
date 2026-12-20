@@ -302,6 +302,21 @@ private fun Flow<ContinueWatchingSettingsSnapshot>.holdWhilePlayerOpen(): Flow<C
         .filterNotNull()
         .distinctUntilChanged { old, new -> old === new }
 
+// Only active positions supply card artwork. Completed rows supply watch history for
+// suppression. Their next-episode cards come from the separate nextUpSeeds flow.
+internal fun sameContinueWatchingProgress(previous: List<WatchProgress>, current: List<WatchProgress>): Boolean =
+    previous.size == current.size && previous.indices.all { index ->
+        val old = previous[index]
+        val new = current[index]
+        old == new || (old.isCompleted() && old.copy(
+            name = new.name,
+            poster = new.poster,
+            backdrop = new.backdrop,
+            logo = new.logo,
+            episodeTitle = new.episodeTitle
+        ) == new)
+    }
+
 @OptIn(kotlinx.coroutines.FlowPreview::class)
 internal fun HomeViewModel.loadContinueWatchingPipeline(
     allowZeroInitialDebounce: Boolean = false
@@ -314,7 +329,7 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
         watchedSeriesStateHolder.loadFromDisk(profileManager.activeProfileId.value)
         combine(
             combine(
-                watchProgressRepository.allProgress,
+                watchProgressRepository.allProgress.distinctUntilChanged(::sameContinueWatchingProgress),
                 watchProgressRepository.observeNextUpSeeds(),
                 watchProgressRepository.observeRemoteProgressLoaded()
             ) { items, nextUpSeeds, hasLoaded ->
