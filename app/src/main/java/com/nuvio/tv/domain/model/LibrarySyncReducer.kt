@@ -66,24 +66,40 @@ object LibrarySyncReducer {
         contentType: String,
         status: TrackingListStatus,
         statusUpdatedAt: Long
+    ): LibrarySyncState = setStatusesLocal(
+        state,
+        listOf(LibraryStatusChange(contentId, contentType, status, statusUpdatedAt))
+    )
+
+    internal fun setStatusesLocal(
+        state: LibrarySyncState,
+        changes: List<LibraryStatusChange>
     ): LibrarySyncState {
+        if (changes.isEmpty()) return state
         val current = sanitize(state)
-        val identity = librarySyncIdentity(contentId, contentType)
         val items = current.items.toItemMap()
-        val existing = items[identity] ?: return current
-        if (existing.status == status || statusUpdatedAt <= existing.statusUpdatedAt) return current
-        val pendingUpserts = current.pendingUpsertKeys.toKeyMap()
+        var pendingUpserts: LinkedHashMap<String, LibrarySyncKey>? = null
+        var revision = current.mutationRevision
 
-        items[identity] = existing.copy(
-            status = status,
-            statusUpdatedAt = statusUpdatedAt
-        )
-        pendingUpserts[identity] = existing.toLibrarySyncKey()
+        // Later changes to the same title must see earlier updates in this batch.
+        for (change in changes) {
+            // Match sanitize() between updates even if the previous increment overflowed.
+            revision = revision.coerceAtLeast(0L)
+            val identity = librarySyncIdentity(change.contentId, change.contentType)
+            val existing = items[identity] ?: continue
+            if (existing.status == change.status || change.statusUpdatedAt <= existing.statusUpdatedAt) continue
 
+            items[identity] = existing.copy(status = change.status, statusUpdatedAt = change.statusUpdatedAt)
+            if (pendingUpserts == null) pendingUpserts = current.pendingUpsertKeys.toKeyMap()
+            pendingUpserts[identity] = existing.toLibrarySyncKey()
+            revision++
+        }
+
+        if (pendingUpserts == null) return current
         return current.copy(
             items = items.values.toList(),
             pendingUpsertKeys = pendingUpserts.values.toList(),
-            mutationRevision = current.mutationRevision + 1L
+            mutationRevision = revision
         )
     }
 

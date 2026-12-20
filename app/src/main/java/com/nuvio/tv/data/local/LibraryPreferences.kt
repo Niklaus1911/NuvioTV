@@ -160,15 +160,7 @@ class LibraryPreferences @Inject constructor(
         var changed = false
         store(profileId).edit { preferences ->
             val state = preferences.toLibrarySyncState()
-            val updated = changes.fold(state) { current, change ->
-                LibrarySyncReducer.setStatusLocal(
-                    state = current,
-                    contentId = change.contentId,
-                    contentType = change.contentType,
-                    status = change.status,
-                    statusUpdatedAt = change.statusUpdatedAt
-                )
-            }
+            val updated = LibrarySyncReducer.setStatusesLocal(state, changes)
             if (updated != state) {
                 preferences.writeLibrarySyncState(updated)
                 changed = true

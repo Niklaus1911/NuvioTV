@@ -262,6 +262,44 @@ class LibrarySyncReducerTest {
     }
 
     @Test
+    fun batchAppliesChangesInOrderAndQueuesEachTitleOnce() {
+        val movie = libraryItem("a")
+        val show = libraryItem("a").copy(type = "series")
+        val pending = libraryItem("b")
+        val state = LibrarySyncState(
+            items = listOf(movie, show, pending),
+            pendingUpsertKeys = listOf(pending.toLibrarySyncKey()),
+            pendingDeleteKeys = listOf(LibrarySyncKey("deleted", "movie")),
+            mutationRevision = 4L
+        )
+
+        val result = LibrarySyncReducer.setStatusesLocal(
+            state,
+            listOf(
+                LibraryStatusChange("a", "SERIES", TrackingListStatus.WATCHING, 20L),
+                LibraryStatusChange("a", "movie", TrackingListStatus.COMPLETED, 10L),
+                LibraryStatusChange("a", "series", TrackingListStatus.DROPPED, 15L),
+                LibraryStatusChange("a", "series", TrackingListStatus.WATCHING, 40L),
+                LibraryStatusChange("a", "series", TrackingListStatus.COMPLETED, 30L),
+                LibraryStatusChange("deleted", "movie", TrackingListStatus.COMPLETED, 50L)
+            )
+        )
+
+        assertEquals(
+            state.copy(
+                items = listOf(
+                    movie.copy(status = TrackingListStatus.COMPLETED, statusUpdatedAt = 10L),
+                    show.copy(status = TrackingListStatus.COMPLETED, statusUpdatedAt = 30L),
+                    pending
+                ),
+                pendingUpsertKeys = listOf(pending.toLibrarySyncKey(), show.toLibrarySyncKey(), movie.toLibrarySyncKey()),
+                mutationRevision = 7L
+            ),
+            result
+        )
+    }
+
+    @Test
     fun remoteEventWithoutStatusKeepsLocalStatus() {
         val state = LibrarySyncState(
             items = listOf(libraryItem("show", status = TrackingListStatus.ON_HOLD, statusUpdatedAt = 5L)),
