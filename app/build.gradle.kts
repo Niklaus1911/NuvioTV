@@ -9,6 +9,7 @@ plugins {
     alias(libs.plugins.sentry.android.gradle)
 }
 
+import com.android.build.api.variant.VariantOutputConfiguration
 import com.android.build.gradle.internal.tasks.CompileArtProfileTask
 import com.android.build.gradle.internal.tasks.L8DexDesugarLibTask
 import java.io.File
@@ -372,6 +373,11 @@ androidComponents {
     onVariants(selector().withBuildType("debug")) { variant ->
         val isPlaystore = variant.productFlavors.any { it.second == "playstore" }
         variant.applicationId.set(if (isPlaystore) "com.nuvio.appdebug" else "com.nuviodebug.com")
+        // Keep the universal APK's name and all its ABIs for the PR download link.
+        if (variant.name == "fullDebug" && providers.gradleProperty("ciUniversalDebugOnly").orNull.toBoolean()) {
+            variant.outputs.filter { it.outputType == VariantOutputConfiguration.OutputType.ONE_OF_MANY }
+                .forEach { it.enabled.set(false) }
+        }
     }
     // Only the full flavor ships the in-app updater.
     onVariants(selector().withFlavor("distribution" to "full")) { variant ->

@@ -14,6 +14,9 @@ permissions:
 jobs:
   comment:
     name: Comment PR with debug build result
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      contains(fromJSON('["success", "failure", "timed_out"]'), github.event.workflow_run.conclusion)
     runs-on: ubuntu-latest
 
     steps:

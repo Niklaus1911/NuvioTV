@@ -23,6 +23,13 @@ dependencyResolutionManagement {
     }
 }
 
+// Ephemeral readers can reuse the dev cache without packing misses that will be discarded.
+if (providers.gradleProperty("ciReadOnlyBuildCache").orNull.toBoolean()) {
+    buildCache {
+        local { isPush = false }
+    }
+}
+
 rootProject.name = "My Application"
 include(":app")
 include(":baselineprofile")

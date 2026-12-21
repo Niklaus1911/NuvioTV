@@ -176,6 +176,9 @@ jobs:
       - name: Set up Gradle
         if: inputs.mode != 'dry-run'
         uses: gradle/actions/setup-gradle@v6
+        with:
+          # Only the secret-free dev build should populate the shared cache.
+          cache-read-only: true
 
       - name: Configure release properties
         if: inputs.mode != 'dry-run'
@@ -233,6 +236,8 @@ jobs:
         with:
           name: nuviotv-${{ steps.release.outputs.version }}-full-release
           path: app/build/outputs/apk/full/release/*.apk
+          # APKs are already compressed.
+          compression-level: 0
           if-no-files-found: error
 
       - name: Create GitHub release
