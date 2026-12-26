@@ -5,22 +5,29 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.IOException
+import java.time.Instant
 import com.nuvio.tv.core.tracking.TrackingExternalIds
 import com.nuvio.tv.core.tracking.TrackingMediaKind
 import com.nuvio.tv.core.tracking.TrackingMediaReference
+import com.nuvio.tv.core.tracking.TrackingRefreshIntent
 import com.nuvio.tv.core.tracking.TrackingScrobbleAction
 import com.nuvio.tv.core.tracking.TrackingScrobbleEvent
 import com.nuvio.tv.data.local.ProfileDataStoreFactory
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -172,6 +179,155 @@ class MdbListSyncRepositoryStorageTest {
         assertTrue(harness.storage.saveCalls > 0)
         // Playback storage was cleared by save
         assertNull(harness.storage.playbacks[1])
+    }
+
+    @Test
+    fun `refresh that finds nothing new keeps the lists file and never ages into a full download`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        harness.seed(harness.snapshot().copy(playback = listOf(mdbListTestPlayback()), storageRevision = "r1"))
+        val stored = harness.storage.profiles[1]
+
+        // One cold start a week, for longer than the 30 days MDBList keeps its journal.
+        repeat(6) {
+            harness.http.now += 7L * 24 * 60 * 60 * 1_000
+            harness.remote.activities = harness.remote.activities.copy(serverTime = Instant.ofEpochMilli(harness.http.now).toString())
+            val repository = harness.restarted(backgroundScope)
+            repository.refresh(TrackingRefreshIntent.INVALIDATED)
+            assertEquals(repository.currentSnapshot(), harness.restarted(backgroundScope).ensureLoaded())
+            assertEquals(harness.http.now, repository.currentSnapshot()?.checkedAtEpochMs)
+        }
+
+        assertEquals(List(6) { "activities" }, harness.remote.calls)
+        assertEquals(0, harness.storage.saveCalls)
+        assertEquals(stored, harness.storage.profiles[1])
+    }
+
+    @Test
+    fun `refresh that changes a list or clears an invalidation still saves everything`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        suspend fun refreshAndRestart(): MdbListSyncSnapshot {
+            harness.repository.refresh(TrackingRefreshIntent.USER_INITIATED)
+            return requireNotNull(harness.restarted(backgroundScope).ensureLoaded())
+                .also { assertEquals(harness.repository.currentSnapshot(), it) }
+        }
+
+        assertTrue(refreshAndRestart().isInitialized)
+        assertEquals(1, harness.storage.saveCalls)
+
+        harness.remote.dropped = listOf(MdbListDroppedRecord(MdbListIds(imdb = "tt9")))
+        harness.remote.activities = harness.remote.activities.copy(values = mapOf("dropped_at" to MDBLIST_TEST_TIME))
+        assertEquals(harness.remote.dropped, refreshAndRestart().dropped)
+        assertEquals(2, harness.storage.saveCalls)
+
+        harness.repository.invalidate(harness.repository.currentScope(), setOf(MdbListSyncBucket.RATINGS))
+        assertEquals(3, harness.storage.saveCalls)
+        assertTrue(refreshAndRestart().invalidatedBuckets.isEmpty())
+        assertEquals(4, harness.storage.saveCalls)
+    }
+
+    @Test
+    fun `library refresh saves everything only when a list changed`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        harness.seedLibrary()
+        val service = harness.libraryService(backgroundScope)
+        suspend fun refresh(watchlist: String) {
+            harness.http.now += MdbListSyncRepository.AUTOMATIC_INTERVAL_MS
+            listOf(mdbListLibraryListsBody(), watchlist, "[]", MDBLIST_EMPTY_LIKED_LISTS).forEach { harness.http.reply(body = it) }
+            service.refresh(TrackingRefreshIntent.AUTOMATIC)
+            val library = harness.repository.currentSnapshot()?.library
+            assertEquals(harness.http.now, library?.checkedAtEpochMs)
+            assertEquals(library, harness.restarted(backgroundScope).ensureLoaded()?.library)
+        }
+
+        refresh(MDBLIST_EMPTY_LIBRARY_PAGE)
+        assertEquals(0, harness.storage.saveCalls)
+        refresh(MDBLIST_LIBRARY_MOVIE_PAGE)
+        assertEquals(1, harness.storage.saveCalls)
+        refresh(MDBLIST_LIBRARY_MOVIE_PAGE)
+        assertEquals(1, harness.storage.saveCalls)
+    }
+
+    @Test
+    fun `library refresh that only changes the list order saves everything`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        val library = mdbListLibrarySnapshot(harness.http.now)
+        val serverOrder = library.itemsByList.keys.toList()
+        harness.seedLibrary(library.copy(itemsByList = serverOrder.reversed().associateWith { emptyList() }))
+        val service = harness.libraryService(backgroundScope)
+        harness.http.now += MdbListSyncRepository.AUTOMATIC_INTERVAL_MS
+        listOf(mdbListLibraryListsBody(), MDBLIST_EMPTY_LIBRARY_PAGE, "[]", MDBLIST_EMPTY_LIKED_LISTS)
+            .forEach { harness.http.reply(body = it) }
+
+        service.refresh(TrackingRefreshIntent.AUTOMATIC)
+
+        assertEquals(1, harness.storage.saveCalls)
+        assertEquals(serverOrder, harness.restarted(backgroundScope).ensureLoaded()?.library?.itemsByList?.keys?.toList())
+    }
+
+    @Test
+    fun `refresh after a save that was cancelled once on disk makes disk and memory equal again`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        harness.seed()
+        harness.repository.ensureLoaded()
+        harness.storage.afterSave = { awaitCancellation() }
+        val job = launch {
+            harness.repository.mutate(harness.repository.currentScope()) { it.copy(watched = emptyList()) to Unit }
+        }
+        runCurrent()
+        job.cancelAndJoin()
+        harness.storage.afterSave = {}
+
+        harness.http.now += MdbListSyncRepository.AUTOMATIC_INTERVAL_MS
+        harness.repository.refresh(TrackingRefreshIntent.AUTOMATIC)
+
+        assertEquals(harness.repository.currentSnapshot(), harness.restarted(backgroundScope).ensureLoaded())
+        harness.repository.refresh(TrackingRefreshIntent.USER_INITIATED)
+        assertEquals(2, harness.storage.saveCalls)
+    }
+
+    @Test
+    fun `pause is still saved after a full save failed`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        harness.seed()
+        val scope = harness.repository.currentScope()
+        // The disk has room for the small playback file only.
+        harness.storage.beforeSave = { if (harness.storage.savePlaybackCalls == 0) throw IOException("Disk full") }
+        expectStorageFailure { harness.repository.mutate(scope) { it.copy(watched = emptyList()) to Unit } }
+
+        harness.repository.mutate(scope) { it.copy(playback = listOf(mdbListTestPlayback())) to Unit }
+
+        val restarted = harness.restarted(backgroundScope).ensureLoaded()
+        assertEquals(harness.snapshot().copy(playback = listOf(mdbListTestPlayback())), restarted)
+        assertEquals(harness.repository.currentSnapshot(), restarted)
+    }
+
+    @Test
+    fun `playback override without check times or for another snapshot keeps the stored check times`() = runTest {
+        for ((revision, progress) in listOf("r1" to 55f, "r0" to 40f)) {
+            val harness = MdbListSyncTestHarness(backgroundScope)
+            val snapshot = harness.snapshot().copy(playback = listOf(mdbListTestPlayback()), storageRevision = "r1")
+            harness.seed(snapshot)
+            val checkTimes = if (revision == "r1") "" else ""","watermark":"2026-10-01T00:00:00Z","checkedAtEpochMs":1"""
+            harness.storage.playbacks[1] = """{"accountId":42,"storageRevision":"$revision","playback":""" +
+                json.encodeToString(listOf(mdbListTestPlayback(progress = 55f))) + checkTimes + "}"
+
+            assertEquals(
+                snapshot.copy(playback = listOf(mdbListTestPlayback(progress = progress))),
+                harness.repository.ensureLoaded()
+            )
+        }
+    }
+
+    @Test
+    fun `profile switch while the check times are being written leaves both profiles untouched`() = runTest {
+        val harness = MdbListSyncTestHarness(backgroundScope)
+        harness.seed()
+        harness.repository.ensureLoaded()
+        harness.storage.beforeSave = { harness.switch(2, 84) }
+        expectMdbListFailure<CancellationException> { harness.repository.refresh(TrackingRefreshIntent.USER_INITIATED) }
+        assertEquals(1, harness.storage.savePlaybackCalls)
+        assertTrue(harness.storage.playbacks.isEmpty())
+        assertNull(harness.repository.currentSnapshot())
     }
 
     @Test
