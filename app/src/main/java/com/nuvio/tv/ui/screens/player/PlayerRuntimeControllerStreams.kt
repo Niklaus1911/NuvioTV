@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 /** Hard ceiling for next-episode stream search to prevent hanging forever. */
 private const val NEXT_EPISODE_HARD_TIMEOUT_MS = 120_000L
@@ -2069,11 +2070,19 @@ internal fun PlayerRuntimeController.cancelNextEpisodePreload() {
     nextEpisodePreloadTriggered = false
 }
 
-internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = false) {
+/**
+ * @param skipCountdown true when the person watching pressed the button, false for autoplay and for
+ * following a watch party.
+ */
+internal fun PlayerRuntimeController.playNextEpisode(
+    userInitiated: Boolean = false,
+    skipCountdown: Boolean = userInitiated
+) {
     if (isPartyControlLocked) {
         if (userInitiated) partyBlocksControl()
         return
     }
+    if (skipCountdown && nextEpisodeRepeatPressJob?.isActive == true) return
     val nextVideo = nextEpisodeVideo ?: return
     val type = contentType ?: return
     val wasPreloaded = nextEpisodePreloadTriggered
@@ -2400,7 +2409,15 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
             val streamToPlay = resolveRun?.resolved
             if (streamToPlay != null) {
                 val sourceName = (streamToPlay.name?.takeIf { it.isNotBlank() } ?: streamToPlay.addonName).trim()
-                for (remaining in 3 downTo 1) {
+                if (skipCountdown) {
+                    // Like the countdown's delay, this leaves the search's resume. Inside it, the
+                    // saves launched by the switch would only run once the old episode is gone.
+                    yield()
+                    // After the switch the button means the episode after this one, so a repeated
+                    // press stays without effect for as long as the countdown would have taken.
+                    nextEpisodeRepeatPressJob = scope.launch { delay(3000) }
+                }
+                for (remaining in (if (skipCountdown) 0 else 3) downTo 1) {
                     _uiState.update { current ->
                         val episodeForMode = current.nextEpisode ?: nextInfo
                         current.copy(
