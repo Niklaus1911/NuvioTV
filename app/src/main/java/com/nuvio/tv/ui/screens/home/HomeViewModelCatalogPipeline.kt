@@ -36,7 +36,6 @@ import kotlinx.coroutines.flow.update
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.PLACEHOLDER_IMAGE_URL
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withPermit
 import com.nuvio.tv.core.util.filterReleasedItems
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -518,7 +517,7 @@ internal fun HomeViewModel.loadCatalogPipeline(
             }
         }
         try {
-            catalogLoadSemaphore.withPermit {
+            catalogLoadLimiter.withPermit(addon.baseUrl) {
                 if (generation != catalogLoadGeneration) return@withPermit
                 val supportsSkip = catalog.supportsExtra("skip")
                 val skipStep = catalog.skipStep()

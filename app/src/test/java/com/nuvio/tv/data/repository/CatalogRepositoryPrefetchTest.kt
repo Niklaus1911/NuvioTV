@@ -1,6 +1,7 @@
 package com.nuvio.tv.data.repository
 
 import android.content.Context
+import com.nuvio.tv.core.network.AddonResponse
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.data.remote.api.AddonApi
@@ -11,7 +12,9 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,15 +22,18 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.last
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Response
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CatalogRepositoryPrefetchTest {
@@ -178,8 +184,71 @@ class CatalogRepositoryPrefetchTest {
         assertEquals(2, api.calls("stalled"))
     }
 
+    @Test
+    fun `an addon that never answers does not hold back another addon's prefetch, and a profile switch frees it`() =
+        runTest {
+            val activeProfile = MutableStateFlow(1)
+            val repository = newRepository(activeProfile)
+            val silent = List(4) { "silent$it" }
+            silent.forEach { api.gateNext(it) }
+            silent.forEach { repository.prefetch(it, baseUrl = "https://silent.example") }
+            repository.prefetch("top")
+            advanceTimeBy(2_001)
+
+            assertEquals("An addon gets at most three permits", listOf(1, 1, 1, 0), silent.map { api.calls(it) })
+            assertEquals(1, api.calls("top"))
+            assertTrue(repository.fetch("top") is NetworkResult.Success)
+            assertEquals("The prefetch is still served once", 1, api.calls("top"))
+
+            activeProfile.value = 2
+            runCurrent()
+            repository.prefetch("silent3", profileId = 2, baseUrl = "https://silent.example")
+            runCurrent()
+            assertEquals(1, api.calls("silent3"))
+        }
+
+    @Test
+    fun `a caller waiting for a prefetch learns when its answer starts`() = runTest {
+        val gate = api.gateNext("top")
+        val repository = newRepository()
+        repository.prefetch("top")
+        runCurrent()
+        val callerResponse = AddonResponse()
+        val caller = async(callerResponse) { repository.fetch("top") }
+        runCurrent()
+        assertFalse(callerResponse.started.isCompleted)
+
+        api.response("top").started.complete()
+        assertTrue(callerResponse.started.isCompleted)
+
+        gate.complete(Unit)
+        assertTrue(caller.await() is NetworkResult.Success)
+        assertEquals(1, api.calls("top"))
+    }
+
+    @Test
+    fun `prefetches are requested in the order they were made, whichever thread runs first`() = runTest {
+        val tasks = ArrayDeque<Runnable>()
+        val lastFirst = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = tasks.addFirst(block)
+        }
+        val ids = List(5) { "row$it" }
+        val gates = ids.map { api.gateNext(it) }
+        val repository = newRepository(dispatcher = lastFirst)
+        ids.forEach { repository.prefetch(it, baseUrl = "https://$it.example") }
+        while (tasks.isNotEmpty()) tasks.removeFirst().run()
+        assertEquals(listOf(1, 1, 1, 0, 0), ids.map { api.calls(it) })
+
+        gates[0].complete(Unit)
+        while (tasks.isNotEmpty()) tasks.removeFirst().run()
+        assertEquals(listOf(1, 1, 1, 1, 0), ids.map { api.calls(it) })
+        repository.clearPrefetchedCatalogs()
+        while (tasks.isNotEmpty()) tasks.removeFirst().run()
+    }
+
     private fun TestScope.newRepository(
         activeProfileIdFlow: MutableStateFlow<Int> = MutableStateFlow(1),
+        dispatcher: CoroutineDispatcher = StandardTestDispatcher(testScheduler),
         nowMs: () -> Long = { 1_000L }
     ): CatalogRepositoryImpl {
         val preferences = mockk<LayoutPreferenceDataStore> {
@@ -192,13 +261,17 @@ class CatalogRepositoryPrefetchTest {
             layoutPreferenceDataStore = preferences,
             serverCatalog = mockk(relaxed = true),
             activeProfileIdFlow = activeProfileIdFlow,
-            prefetchDispatcher = StandardTestDispatcher(testScheduler),
+            prefetchDispatcher = dispatcher,
             elapsedRealtimeMs = nowMs
         )
     }
 
-    private fun CatalogRepositoryImpl.prefetch(catalogId: String, profileId: Int = 1) = prefetchCatalog(
-        addonBaseUrl = BASE_URL,
+    private fun CatalogRepositoryImpl.prefetch(
+        catalogId: String,
+        profileId: Int = 1,
+        baseUrl: String = BASE_URL
+    ) = prefetchCatalog(
+        addonBaseUrl = baseUrl,
         addonId = "addon1",
         addonName = "Addon 1",
         catalogId = catalogId,
@@ -227,11 +300,13 @@ class CatalogRepositoryPrefetchTest {
             .fromJson("""{"metas":[{"id":"tt1","type":"movie","name":"Sample Movie"}]}""")!!
         private val counts = ConcurrentHashMap<String, AtomicInteger>()
         private val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        private val responses = ConcurrentHashMap<String, AddonResponse>()
         private val failures = ConcurrentHashMap.newKeySet<String>()
 
         val api: AddonApi = mockk {
-            coEvery { getCatalog(any()) } coAnswers {
+            coEvery { getCatalog(any(), any()) } coAnswers {
                 val catalogId = firstArg<String>().substringAfterLast('/').removeSuffix(".json")
+                secondArg<AddonResponse?>()?.let { responses[catalogId] = it }
                 counts.getOrPut(catalogId) { AtomicInteger() }.incrementAndGet()
                 gates.remove(catalogId)?.await()
                 if (failures.remove(catalogId)) throw IOException("offline")
@@ -244,6 +319,8 @@ class CatalogRepositoryPrefetchTest {
         fun failNext(catalogId: String) {
             failures += catalogId
         }
+
+        fun response(catalogId: String) = responses.getValue(catalogId)
 
         fun calls(catalogId: String) = counts[catalogId]?.get() ?: 0
     }
