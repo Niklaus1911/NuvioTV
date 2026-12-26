@@ -304,4 +304,184 @@ class HomeLimitBenchTest {
             }
         }.joinAll()
     }
+
+    /**
+     * A slow link that carries everything: DNS, connect, TLS handshake, headers and bodies of all connections wait in one queue.
+     * The queue holds [bufferKb]; every connection starts with ten packets in flight and doubles per round trip.
+     */
+    private class SharedLink(
+        kbit: Int, rttMs: Long, private val http2: Boolean, private val bufferKb: Int = 64, thinkMs: Long = 100, body: (String) -> ByteArray
+    ) : AutoCloseable {
+        private val bytesPerSec = kbit * 125L
+        private val half = rttMs * 500_000
+        private var freeAt = 0L
+        private val pool = Executors.newCachedThreadPool()
+        private val timer = Executors.newSingleThreadScheduledExecutor()
+        private val names = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+        private val server = okhttp3.mockwebserver.MockWebServer().apply {
+            serverSocketFactory = object : javax.net.ServerSocketFactory() {
+                override fun createServerSocket() = object : java.net.ServerSocket() {
+                    override fun accept(): java.net.Socket = super.accept().apply { sendBufferSize = 16_384 }
+                }
+                override fun createServerSocket(p: Int) = error("unused")
+                override fun createServerSocket(p: Int, b: Int) = error("unused")
+                override fun createServerSocket(p: Int, b: Int, a: java.net.InetAddress?) = error("unused")
+            }
+            useHttps(tls.socketFactory, false)
+            protocols = if (http2) listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1) else listOf(okhttp3.Protocol.HTTP_1_1)
+            dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest) =
+                    json(body(request.path.orEmpty()).decodeToString(), thinkMs)
+            }
+            start(java.net.InetAddress.getByName("127.0.0.1"), 0)
+        }
+        private val listener = java.net.ServerSocket(0, 200, java.net.InetAddress.getByName("127.0.0.1"))
+        fun url(host: String) = "https://$host:${listener.localPort}"
+
+        /** Queues [n] bytes and returns when they have left the link. */
+        private fun reserve(n: Int): Long {
+            while (true) {
+                val wait = synchronized(this) {
+                    val now = System.nanoTime()
+                    val tooFull = freeAt - now - bufferKb * 1000 * 1_000_000_000L / bytesPerSec
+                    if (tooFull <= 0) { freeAt = maxOf(now, freeAt) + n * 1_000_000_000L / bytesPerSec; return freeAt }
+                    tooFull
+                }
+                Thread.sleep(wait / 1_000_000 + 1)
+            }
+        }
+        private fun at(ns: Long, block: () -> Unit) {
+            runCatching { timer.schedule({ runCatching(block) }, ns - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS) }
+        }
+        val dns = object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<java.net.InetAddress> {
+                if (names.put(hostname, true) == null) Thread.sleep((reserve(200) + 2 * half - System.nanoTime()) / 1_000_000)
+                return listOf(java.net.InetAddress.getByName("127.0.0.1"))
+            }
+        }
+        init { pool.execute { while (true) { val s = runCatching { listener.accept() }.getOrNull() ?: break; pool.execute { runCatching { connect(s) } } } } }
+
+        private fun connect(client: java.net.Socket) {
+            client.tcpNoDelay = true
+            val connected = reserve(60) + 2 * half
+            val upstream = java.net.Socket().apply { receiveBufferSize = 8_192; tcpNoDelay = true; connect(java.net.InetSocketAddress("127.0.0.1", server.port)) }
+            val close = { runCatching { client.close() }; runCatching { upstream.close() }; Unit }
+            pool.execute {
+                runCatching {
+                    val buf = ByteArray(4096)
+                    while (true) {
+                        val n = client.getInputStream().read(buf); if (n < 0) break
+                        val data = buf.copyOf(n)
+                        at(maxOf(System.nanoTime(), connected) + half) { upstream.getOutputStream().apply { write(data); flush() } }
+                    }
+                }
+                at(System.nanoTime() + half, close)
+            }
+            val lock = Object(); var inFlight = 0; var window = 14_000
+            runCatching {
+                val buf = ByteArray(1_400)
+                while (true) {
+                    val n = upstream.getInputStream().read(buf); if (n < 0) break
+                    val data = buf.copyOf(n)
+                    synchronized(lock) { while (inFlight + n > window) lock.wait(); inFlight += n }
+                    val sent = reserve(n)
+                    at(sent + half) { client.getOutputStream().apply { write(data); flush() } }
+                    at(sent + 2 * half) { synchronized(lock) { inFlight -= n; window = minOf(window + n, 256_000); lock.notifyAll() } }
+                }
+            }
+            at(maxOf(System.nanoTime(), synchronized(this) { freeAt }) + half, close)
+        }
+        override fun close() { listener.close(); pool.shutdownNow(); timer.shutdownNow(); runCatching { server.shutdown() } }
+    }
+
+    /** Open requests, running downloads and how long headers took, for one client. */
+    private class Calls : okhttp3.EventListener() {
+        private val started = java.util.concurrent.ConcurrentHashMap<okhttp3.Call, Long>()
+        private val downloading = java.util.concurrent.ConcurrentHashMap.newKeySet<okhttp3.Call>()
+        val open = AtomicInteger(); val downloads = AtomicInteger()
+        val headerMs = java.util.concurrent.ConcurrentLinkedQueue<Long>()
+        override fun callStart(call: okhttp3.Call) { started[call] = System.nanoTime(); open.accumulateAndGet(started.size, ::maxOf) }
+        override fun responseHeadersEnd(call: okhttp3.Call, response: okhttp3.Response) {
+            headerMs += msSince(started[call] ?: return)
+            downloading += call; downloads.accumulateAndGet(downloading.size, ::maxOf)
+        }
+        override fun callEnd(call: okhttp3.Call) { started.remove(call); downloading.remove(call) }
+        override fun callFailed(call: okhttp3.Call, ioe: java.io.IOException) = callEnd(call)
+    }
+
+    @Test
+    fun `https on a shared slow link`() = onMain {
+        class Case(val kb: Int, val kbit: Int, val rtt: Long, val addons: Int, val http2: Boolean, val bufferKb: Int = 64, val thinkMs: Long = 100)
+        val cases = listOf(false, true).flatMap { h2 ->
+            listOf(500, 2000).flatMap { kbit -> listOf(100L, 300L).flatMap { rtt -> listOf(75, 150).flatMap { kb -> listOf(4, 6).map { Case(kb, kbit, rtt, it, h2) } } } } +
+                Case(150, 500, 300, 6, h2, bufferKb = 128) + Case(75, 500, 100, 4, h2, thinkMs = 3_000) + Case(150, 500, 100, 4, h2, thinkMs = 3_000)
+        }
+        class Row(val first: Long, val top4: Long, val all: Long, val calls: Calls)
+        val results = java.util.concurrent.ConcurrentHashMap<Pair<Case, Boolean>, List<Row>>()
+        for (round in 0 until 3) for (prefetch in listOf(true, false)) {
+            val building = AtomicInteger(cases.size); val go = CompletableDeferred<Unit>()
+            cases.map { c ->
+                launch {
+                    SharedLink(c.kbit, c.rtt, c.http2, c.bufferKb, c.thinkMs) { sized(it, c.kb) }.use { link ->
+                        val calls = Calls()
+                        val client = addonClient().newBuilder().dns(link.dns).eventListener(calls).build()
+                        val (first, top4, all) = rows((0 until c.addons).map { addon("good$it", link.url("good$it.test"), 3) }, HomeLayout.GRID, addonApi(client), prefetch,
+                            ready = { if (building.decrementAndGet() == 0) go.complete(Unit); go.await() })
+                        results.merge(c to prefetch, listOf(Row(first, top4, all, calls))) { a, b -> a + b }
+                        client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll()
+                    }
+                }
+            }.joinAll()
+            io.mockk.clearAllMocks(answers = false)
+        }
+        for (prefetch in listOf(true, false)) for (c in cases) {
+            val r = results.getValue(c to prefetch)
+            out("home-https", "http2" to c.http2, "prefetch" to prefetch, "kbit" to c.kbit, "rtt" to c.rtt, "rowKb" to c.kb, "addons" to c.addons, "bufferKb" to c.bufferKb, "thinkMs" to c.thinkMs,
+                "firstRowMs" to median(r.map { it.first }), "top4Ms" to median(r.map { it.top4 }), "allRowsMs" to median(r.map { it.all }),
+                "openMax" to r.map { it.calls.open.get() }, "downloadsMax" to r.map { it.calls.downloads.get() },
+                "headersOver2s" to r.map { x -> x.calls.headerMs.count { it > 2_000 } }, "headersMaxMs" to r.maxOf { it.calls.headerMs.max() },
+                "firsts" to r.map { it.first }, "top4s" to r.map { it.top4 })
+        }
+    }
+
+    /** Modern: four rows at once, then one more every [stepMs], as when stepping down slowly. */
+    @Test
+    fun `rows requested one after the other`() = onMain {
+        listOf(1, 2, 3, 4, 6).flatMap { silent -> listOf(300L, 1_000L).map { stepMs ->
+            launch {
+                Net { host, path, _ -> if (host.startsWith("dead")) hang() else json(catalogJson(path.hashCode().toString()), 100) }.use { net ->
+                    val list = (0 until silent).map { addon("dead$it", net.url("dead$it.test"), 3) } + addon("good", net.url("good.test"), 3)
+                    val vm: HomeViewModel = withContext(Dispatchers.Main) { homeViewModel(catalogRepository(countingApi(Peak()))) }
+                    vm._uiState.value = vm._uiState.value.copy(homeLayout = HomeLayout.MODERN)
+                    withContext(Dispatchers.Main) { vm.loadAllCatalogsPipeline(list, installedAddonsLoaded = true) }
+                    val keys = list.flatMap { a -> a.catalogs.map { "${a.id}_movie_${it.id}" } }
+                    val start = System.nanoTime()
+                    val waits = keys.drop(4).mapIndexed { i, key ->
+                        delay(maxOf(0, (i + 1) * stepMs - msSince(start)))
+                        withContext(Dispatchers.Main) { vm.requestLazyCatalogLoad(key) }
+                        val asked = System.nanoTime()
+                        if (!key.startsWith("good")) null else async {
+                            withTimeoutOrNull(400_000) { while (key !in vm.snapshotCatalogKeys()) delay(2) } ?: return@async -1L
+                            msSince(asked)
+                        }
+                    }.filterNotNull().awaitAll()
+                    out("home-stepwise", "silentAddons" to silent, "stepMs" to stepMs, "goodRowWaitMs" to waits, "openMax" to net.count())
+                    withContext(Dispatchers.Main) { vm.viewModelScope.cancel() }
+                }
+            }
+        } }.joinAll()
+    }
+
+    private companion object {
+        /** Certificate with many names, so the handshake is about as large as with a real chain (4 KB). */
+        val tls: javax.net.ssl.SSLContext by lazy {
+            val store = java.nio.file.Files.createTempDirectory("10wh-tls").resolve("k.p12").toFile()
+            ProcessBuilder(System.getProperty("java.home") + "/bin/keytool", "-genkeypair", "-alias", "a", "-keyalg", "RSA", "-keysize", "2048", "-storetype", "PKCS12",
+                "-keystore", store.path, "-storepass", "password", "-dname", "CN=localhost",
+                "-ext", "SAN=" + (0 until 120).joinToString(",") { "dns:name$it.addons.example" }).inheritIO().start().waitFor()
+            val ks = java.security.KeyStore.getInstance("PKCS12").apply { store.inputStream().use { load(it, "password".toCharArray()) } }
+            val kmf = javax.net.ssl.KeyManagerFactory.getInstance(javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm()).apply { init(ks, "password".toCharArray()) }
+            javax.net.ssl.SSLContext.getInstance("TLS").apply { init(kmf.keyManagers, null, null) }
+        }
+    }
 }
