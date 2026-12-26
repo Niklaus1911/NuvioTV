@@ -214,6 +214,42 @@ class HomeProfileSwitchIsolationTest {
         }
 
     @Test
+    fun `older series without a usable seed resolve from their furthest watched episode in one pass over the history`() =
+        runTest(mainDispatcherRule.dispatcher) {
+            val ids = List(40) { "tt${100 + it}" } + "tt100|1"
+            // Specials are not used as a seed, so each series falls back to its watched history.
+            val seeds = ids.map { testWatchProgress(it, "series", season = 0, episode = 1, progressPercent = 100f) }
+            var passes = 0
+            val history = ids.flatMap { id -> listOf(2, 3, 1).map { WatchedItem(id, "series", id, 1, it, 100L) } }
+            val countedHistory = object : List<WatchedItem> by history {
+                override fun iterator(): Iterator<WatchedItem> {
+                    passes++
+                    return history.iterator()
+                }
+            }
+            val ready = MutableStateFlow(false)
+            val repo = defaultWatchProgressRepository().also {
+                every { it.progressProviderResolved } returns ready
+                every { it.observeNextUpSeeds() } returns MutableStateFlow(seeds)
+                every { it.watchedItems } returns MutableStateFlow(countedHistory)
+                every { it.activeProviderContinueWatchingCutoffEpochMs(any(), any()) } returns null
+                every { it.shouldUseAsNextUpSeed(any(), any()) } returns true
+                coEvery { it.getWatchedShowEpisodes() } returns emptyMap()
+                coEvery { it.getShowIdSiblings() } returns emptyMap()
+            }
+            withViewModel(newViewModel(profileManagerMock(), emptyCwCache(), watchProgressRepository = repo)) { vm ->
+                ids.forEach { vm.cwMetaCache["series:$it"] = sampleMeta(it, "Show", List(4) { e -> video(it, e + 1) }) }
+                ready.value = true
+                pumpUntil { vm.cwNextUpResolutionCache.size == ids.size }
+
+                val expected = ids.map { buildNextUpSeedCacheKey(testWatchProgress(it, "series", season = 1, episode = 3), true) }
+                assertEquals(expected, vm.cwNextUpResolutionCache.keys.toList())
+                assertTrue(vm.cwNextUpResolutionCache.values.all { it?.episode == 4 })
+                assertTrue("$passes passes over the history for ${ids.size} series", passes < ids.size / 2)
+            }
+        }
+
+    @Test
     fun `CW disk-snapshot restore in flight for profile 1 is cancelled on switch and never publishes`() =
         runTest(mainDispatcherRule.dispatcher) {
             val activeProfileId = MutableStateFlow(1)
