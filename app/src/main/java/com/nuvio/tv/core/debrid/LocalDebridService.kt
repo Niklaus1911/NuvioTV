@@ -7,6 +7,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -22,28 +24,31 @@ class LocalDebridService @Inject constructor(
 ) {
     suspend fun checkCached(
         account: DebridServiceCredential,
-        hashes: List<String>
+        hashes: List<String>,
+        aliasLookUpSlots: Semaphore
     ): Map<String, LocalDebridCachedItem>? =
         when (account.provider.id) {
-            DebridProviders.TORBOX_ID -> checkTorboxCached(account.apiKey, hashes)
+            DebridProviders.TORBOX_ID -> checkTorboxCached(account.apiKey, hashes, aliasLookUpSlots)
             DebridProviders.PREMIUMIZE_ID -> checkPremiumizeCached(account.apiKey, hashes)
             else -> null
         }
 
     suspend fun isCached(account: DebridServiceCredential, hash: String): Boolean? {
         val normalizedHash = hash.trim().lowercase().takeIf { it.isNotBlank() } ?: return null
-        return checkCached(account, listOf(normalizedHash))?.containsKey(normalizedHash)
+        // A single hash never needs alias look-ups.
+        return checkCached(account, listOf(normalizedHash), Semaphore(1))?.containsKey(normalizedHash)
     }
 
     private suspend fun checkTorboxCached(
         apiKey: String,
-        hashes: List<String>
+        hashes: List<String>,
+        aliasLookUpSlots: Semaphore
     ): Map<String, LocalDebridCachedItem>? {
         val normalizedHashes = hashes.normalizedHashes()
         if (normalizedHashes.isEmpty()) return emptyMap()
         val cached = requestTorboxCached(apiKey, normalizedHashes) ?: return null
         return resolveTorboxAliasMatches(cached, normalizedHashes) { hash ->
-            requestTorboxCached(apiKey, listOf(hash))
+            aliasLookUpSlots.withPermit { requestTorboxCached(apiKey, listOf(hash)) }
         }
     }
 

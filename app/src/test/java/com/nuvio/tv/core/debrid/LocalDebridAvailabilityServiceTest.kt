@@ -11,6 +11,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.sync.Semaphore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -34,7 +35,7 @@ class LocalDebridAvailabilityServiceTest {
     fun `annotateCachedAvailability marks cached and not cached local torrents`() = runTest {
         val localDebridService = mockk<LocalDebridService>()
         coEvery {
-            localDebridService.checkCached(any(), any())
+            localDebridService.checkCached(any(), any(), any())
         } returns mapOf(
             "abc123" to LocalDebridCachedItem(name = "cached.mkv", size = 123L)
         )
@@ -42,7 +43,7 @@ class LocalDebridAvailabilityServiceTest {
         val cached = stream(name = "Cached", infoHash = "ABC123")
         val notCached = stream(name = "Not cached", infoHash = "DEF456")
 
-        val result = service.annotateCachedAvailability(listOf(group(listOf(cached, notCached))))
+        val result = service.annotateCachedAvailability(listOf(group(listOf(cached, notCached))), Semaphore(1))
         val streams = result.single().streams
 
         assertEquals(StreamDebridCacheState.CACHED, streams[0].debridCacheStatus?.state)
@@ -55,11 +56,11 @@ class LocalDebridAvailabilityServiceTest {
     fun `annotateCachedAvailability marks unknown when provider check fails`() = runTest {
         val localDebridService = mockk<LocalDebridService>()
         coEvery {
-            localDebridService.checkCached(any(), any())
+            localDebridService.checkCached(any(), any(), any())
         } returns null
         val service = service(localDebridService)
 
-        val result = service.annotateCachedAvailability(listOf(group(listOf(stream(infoHash = "ABC123")))))
+        val result = service.annotateCachedAvailability(listOf(group(listOf(stream(infoHash = "ABC123")))), Semaphore(1))
         val status = result.single().streams.single().debridCacheStatus
 
         assertEquals(StreamDebridCacheState.UNKNOWN, status?.state)

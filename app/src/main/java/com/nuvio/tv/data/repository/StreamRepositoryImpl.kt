@@ -38,19 +38,24 @@ import com.nuvio.tv.domain.repository.AddonRepository
 import com.nuvio.tv.domain.repository.StreamRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.net.URLEncoder
@@ -58,6 +63,12 @@ import java.security.MessageDigest
 import javax.inject.Inject
 
 private const val TAG = "StreamRepositoryImpl"
+
+/** One less than OkHttp allows per host, which usually leaves a connection to resolve a stream while checks run. */
+private const val MAX_PARALLEL_CACHE_CHECKS = 4
+
+/** What OkHttp allows per host. */
+private const val MAX_ALIAS_LOOK_UPS = 5
 
 class StreamRepositoryImpl @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -453,15 +464,35 @@ class StreamRepositoryImpl @Inject constructor(
                     }
                 }
 
-                // Emit results as they arrive
-                for (result in resultChannel) {
-                    when (result) {
-                        is StreamSourceUpdate.Addon -> {
-                            val group = result.group
-                            val checking = localDebridAvailabilityService.markChecking(listOf(group)).firstOrNull() ?: group
-                            val checked = localDebridAvailabilityService.annotateCachedAvailability(listOf(checking)).firstOrNull() ?: checking
-                            mergePresentedResult(accumulatedResults, checked, debridSettings)
+                // Debrid cache checks overlap, but results are still handled in the order they
+                // arrived: instant autoplay decides on the first one. A failed check is rethrown
+                // only when its turn comes. UNDISPATCHED: slots are taken in arrival order too.
+                // TorBox alias look-ups, one request per hash, get their slots only in that turn.
+                val checkSlots = Semaphore(MAX_PARALLEL_CACHE_CHECKS)
+                val pendingResults = resultChannel.receiveAsFlow().map { result ->
+                    val aliasLookUpSlots = Semaphore(MAX_ALIAS_LOOK_UPS, acquiredPermits = MAX_ALIAS_LOOK_UPS)
+                    aliasLookUpSlots to async(start = CoroutineStart.UNDISPATCHED) {
+                        runCatching {
+                            if (result is StreamSourceUpdate.Addon) {
+                                val checked = checkSlots.withPermit {
+                                    checkCacheAvailability(result.group, aliasLookUpSlots)
+                                }
+                                StreamSourceUpdate.Addon(checked)
+                            } else {
+                                result
+                            }
                         }
+                    }
+                }.buffer(Channel.UNLIMITED)
+
+                // Emit results as they arrive
+                pendingResults.collect { (aliasLookUpSlots, pending) ->
+                    // Once a stream can be picked, look-ups leave one connection to resolve it.
+                    val lookUps = if (accumulatedResults.isEmpty()) MAX_ALIAS_LOOK_UPS else MAX_ALIAS_LOOK_UPS - 1
+                    repeat(lookUps) { aliasLookUpSlots.release() }
+                    when (val result = pending.await().getOrThrow()) {
+                        is StreamSourceUpdate.Addon ->
+                            mergePresentedResult(accumulatedResults, result.group, debridSettings)
                         // Each update replaces the entire snapshot: sorting, deduplication or the
                         // result limit can remove releases from a previously emitted group.
                         is StreamSourceUpdate.Usenet -> usenetResults = result.groups
@@ -578,6 +609,15 @@ class StreamRepositoryImpl @Inject constructor(
         } else {
             videoId
         }
+    }
+
+    private suspend fun checkCacheAvailability(
+        group: AddonStreams,
+        aliasLookUpSlots: Semaphore
+    ): AddonStreams {
+        val checking = localDebridAvailabilityService.markChecking(listOf(group)).firstOrNull() ?: group
+        return localDebridAvailabilityService.annotateCachedAvailability(listOf(checking), aliasLookUpSlots)
+            .firstOrNull() ?: checking
     }
 
     private fun mergePresentedResult(
