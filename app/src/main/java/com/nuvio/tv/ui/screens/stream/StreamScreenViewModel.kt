@@ -436,7 +436,10 @@ class StreamScreenViewModel @Inject constructor(
         streamLoadScope = newScope
         streamLoadJob = newScope.launch {
             streamLoadCompleted = false
-            val playerSettings = playerSettingsDataStore.playerSettings.first()
+            // Read off the main thread: each step of a read would otherwise wait for a frame of the screen change.
+            val playerSettings = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                playerSettingsDataStore.playerSettings.first()
+            }
             if (manualSelection) {
                 directAutoPlayModeInitializedForSession = true
                 directAutoPlayFlowEnabledForSession = false
@@ -579,15 +582,15 @@ class StreamScreenViewModel @Inject constructor(
             val isNativeServerRequest = serverStreams.isNativeRequest(videoId)
             val serverSourceNames = serverStreams.sources(contentType, videoId, season, episode).map { it.name }
             val preferredServerNames = serverStreams.preferredSourceNames(contentType, videoId)
-            val installedAddons = if (isNativeServerRequest) {
-                emptyList()
-            } else {
-                addonRepository.getInstalledAddons().first().enabledAddons()
+            val (installedAddons, usenetAddonsAbove) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val addons = if (isNativeServerRequest) {
+                    emptyList()
+                } else {
+                    addonRepository.getInstalledAddons().first().enabledAddons()
+                }
+                addons to runCatching { usenetSourceSettings.read().addonsAbove }.getOrNull()
             }
             val installedAddonOrder = installedAddons.map { it.displayName }
-            val usenetAddonsAbove = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                runCatching { usenetSourceSettings.read().addonsAbove }.getOrNull()
-            }
             val sourceOrder = com.nuvio.tv.core.usenet.BuiltInUsenetOrder.sourceOrder(installedAddons, usenetAddonsAbove)
             autoPlayInstalledAddonNames = installedAddonOrder.toSet()
             val directDebridSourceNames = emptyList<String>()
@@ -1127,24 +1130,26 @@ class StreamScreenViewModel @Inject constructor(
             .map { it.displayName }
 
         val pluginNames = try {
-            if (includePlugins && pluginManager.pluginsEnabled.first()) {
-                val groupByRepository = pluginManager.groupStreamsByRepository.first()
-                val scrapers = pluginManager.enabledScrapers.first()
-                    .filter { it.supportsType(contentType) }
-                if (groupByRepository) {
-                    val repositoriesById = pluginManager.repositories.first().associateBy { it.id }
-                    scrapers
-                        .map { scraper ->
-                            repositoriesById[scraper.repositoryId]?.name?.takeIf { it.isNotBlank() } ?: scraper.name
-                        }
-                        .distinct()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                if (includePlugins && pluginManager.pluginsEnabled.first()) {
+                    val groupByRepository = pluginManager.groupStreamsByRepository.first()
+                    val scrapers = pluginManager.enabledScrapers.first()
+                        .filter { it.supportsType(contentType) }
+                    if (groupByRepository) {
+                        val repositoriesById = pluginManager.repositories.first().associateBy { it.id }
+                        scrapers
+                            .map { scraper ->
+                                repositoriesById[scraper.repositoryId]?.name?.takeIf { it.isNotBlank() } ?: scraper.name
+                            }
+                            .distinct()
+                    } else {
+                        scrapers
+                            .map { it.name }
+                            .distinct()
+                    }
                 } else {
-                    scrapers
-                        .map { it.name }
-                        .distinct()
+                    emptyList()
                 }
-            } else {
-                emptyList()
             }
         } catch (_: Exception) {
             emptyList()
