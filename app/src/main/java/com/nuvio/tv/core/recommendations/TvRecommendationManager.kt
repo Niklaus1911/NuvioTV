@@ -1,8 +1,10 @@
 package com.nuvio.tv.core.recommendations
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
+import androidx.tvprovider.media.tv.TvContractCompat
 import com.nuvio.tv.core.poster.CustomPosterScreen
 import com.nuvio.tv.core.poster.patternForScreen
 import com.nuvio.tv.core.poster.withCustomPosterArt
@@ -103,6 +105,19 @@ class TvRecommendationManager @Inject constructor(
                         syncedFingerprints.remove(staleId)
                     }
 
+                    // After a process start there are no fingerprints yet, so compare with the stored rows instead.
+                    val unsynced = mutableMapOf<Long, ContentValues>()
+                    decorated.forEach { p ->
+                        val id = programBuilder.watchNextId(p)
+                        val rowId = rowIds?.get(id)
+                        if (rowId != null && !syncedFingerprints.containsKey(id)) {
+                            unsynced[rowId] = programBuilder.buildWatchNextProgram(p).toContentValues()
+                        }
+                    }
+                    val unchangedRows = context.contentResolver.rowsAlreadyHolding(
+                        TvContractCompat.WatchNextPrograms.CONTENT_URI, unsynced
+                    )
+
                     // Upsert current CW programs only if they actually changed
                     decorated.forEach { p ->
                         val id = programBuilder.watchNextId(p)
@@ -129,8 +144,10 @@ class TvRecommendationManager @Inject constructor(
                             return@forEach
                         }
 
-                        val program = programBuilder.buildWatchNextProgram(p)
-                        programBuilder.upsertWatchNextProgram(program, id, rowIds)
+                        if (rowIds?.get(id) !in unchangedRows) {
+                            val program = programBuilder.buildWatchNextProgram(p)
+                            programBuilder.upsertWatchNextProgram(program, id, rowIds)
+                        }
                         syncedFingerprints[id] = newFingerprint
                     }
                 } catch (e: Exception) {

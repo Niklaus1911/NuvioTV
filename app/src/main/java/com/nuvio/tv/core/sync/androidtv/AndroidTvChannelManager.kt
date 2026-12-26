@@ -13,6 +13,7 @@ import androidx.tvprovider.media.tv.PreviewProgram
 import androidx.tvprovider.media.tv.TvContractCompat
 import com.nuvio.tv.MainActivity
 import com.nuvio.tv.R
+import com.nuvio.tv.core.recommendations.rowsAlreadyHolding
 import com.nuvio.tv.data.mediaserver.plex.PlexArtworkLink
 import com.nuvio.tv.domain.model.WatchProgress
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -25,6 +26,9 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 private const val TAG = "TvChannelSync"
+
+// Android's own provider has no such column on preview programs and ignores it in writes.
+private const val LAST_ENGAGEMENT_COLUMN = "last_engagement_time_utc_millis"
 
 @Singleton
 class AndroidTvChannelManager @Inject constructor(
@@ -145,6 +149,20 @@ class AndroidTvChannelManager @Inject constructor(
                 }
             }
 
+            // After a process start there are no fingerprints yet, so compare with the stored rows instead.
+            val unsynced = mutableMapOf<Long, ContentValues>()
+            items.forEachIndexed { index, progress ->
+                val key = progressKey(progress)
+                // Duplicate rows still take the write below, which also deletes the extra ones.
+                val rowId = existing[key]?.singleOrNull()
+                if (rowId != null && !syncedProgramFingerprints.containsKey(key)) {
+                    unsynced[rowId] = buildProgramValues(progress, channelId, index, key)
+                }
+            }
+            val unchangedRows = context.contentResolver.rowsAlreadyHolding(
+                TvContractCompat.PreviewPrograms.CONTENT_URI, unsynced, optionalColumn = LAST_ENGAGEMENT_COLUMN
+            )
+
             items.forEachIndexed { index, progress ->
                 val key = progressKey(progress)
                 val rowIds = existing[key]
@@ -184,6 +202,13 @@ class AndroidTvChannelManager @Inject constructor(
                     abs((oldFingerprint.position ?: 0) - (newFingerprint.position ?: 0)) < 2_000
                 ) {
                     // Item already in sync, skip database update to prevent waking up launcher
+                    return@forEachIndexed
+                }
+
+                // A fingerprint that appeared since the comparison means another sync wrote the row: write it again.
+                if (rowIds?.singleOrNull() in unchangedRows &&
+                    syncedProgramFingerprints.putIfAbsent(key, newFingerprint) == null
+                ) {
                     return@forEachIndexed
                 }
 
@@ -335,7 +360,7 @@ class AndroidTvChannelManager @Inject constructor(
         return builder.build().toContentValues().also {
             // COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS drives launcher ordering;
             // the Builder method was added after tvprovider 1.0.0, so set directly.
-            it.put("last_engagement_time_utc_millis", progress.lastWatched)
+            it.put(LAST_ENGAGEMENT_COLUMN, progress.lastWatched)
             // Explicitly clear poster art when no image is available, so UPDATE operations
             // don't leave stale artwork from previous reconcile cycles.
             if (imageUri == null) {

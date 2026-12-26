@@ -2,6 +2,7 @@ package com.nuvio.tv.core.recommendations
 
 import android.content.ContentResolver
 import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -12,6 +13,7 @@ import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.domain.model.WatchProgress
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.unmockkAll
 import io.mockk.verify
@@ -71,6 +73,33 @@ class TvRecommendationManagerTest {
         verify(exactly = 2) { resolver.update(any(), any(), null, null) }
         verify(exactly = 0) { resolver.insert(any(), any()) }
         verify(exactly = 0) { resolver.delete(any(), null, null) }
+    }
+
+    @Test
+    fun `first sync of a process writes only the rows whose stored values differ`() = runBlocking {
+        every { resolver.query(any(), isNull(inverse = true), null, null, null) } answers {
+            cursor(listOf("wn_tt1" to 1L, "wn_tt2" to 2L))
+        }
+        mockkConstructor(ContentValues::class)
+        every { anyConstructed<ContentValues>().valueSet() } returns
+            mutableMapOf<String, Any?>("title" to "Title").entries
+        val stored = listOf(1L to "Title", 2L to "Old title")
+        every { resolver.query(any(), null, null, null, null) } answers {
+            var idx = -1
+            mockk(relaxed = true) {
+                every { columnNames } returns arrayOf("_id", "title")
+                every { moveToNext() } answers { ++idx < stored.size }
+                every { getLong(0) } answers { stored[idx].first }
+                every { getString(1) } answers { stored[idx].second }
+            }
+        }
+
+        manager().updateWatchNext(listOf("tt1", "tt2").map(::progress))
+
+        verify(exactly = 0) { ContentUris.withAppendedId(any(), 1L) }
+        verify(exactly = 1) { ContentUris.withAppendedId(any(), 2L) }
+        verify(exactly = 1) { resolver.update(any(), any(), null, null) }
+        verify(exactly = 0) { resolver.insert(any(), any()) }
     }
 
     private fun manager() = TvRecommendationManager(
