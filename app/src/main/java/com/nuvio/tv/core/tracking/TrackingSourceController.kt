@@ -100,6 +100,8 @@ class TrackingSourceController @Inject constructor(
         // snapshots of the previous source go too. They name [profileId] and touch no other profile.
         continueWatchingEnrichmentCache.saveInProgressSnapshot(emptyList(), force = true, profileId = profileId)
         continueWatchingEnrichmentCache.saveNextUpSnapshot(emptyList(), force = true, profileId = profileId)
+        // Home skips series with a fresh deadline, so it would not bring the cleared cards and ids back.
+        watchedSeriesStateHolder.clearValidationState(profileId)
         val provider = source.providerId?.let(progressProviders::provider)
         if (provider != null) {
             // Straight to [profileId]'s store, before the active-profile check: its badge ids were built
@@ -118,6 +120,7 @@ class TrackingSourceController @Inject constructor(
             // computed from the source [profileId] just left. Straight to its store, so a switch during
             // the clears does not skip it.
             watchedSeriesStateHolder.clearStoredIds(profileId)
+            watchedSeriesStateHolder.clearValidationState(profileId)
             // The provider refreshes whichever profile is active, so only while that is still [profileId].
             if (profileManager.activeProfileId.value == profileId) {
                 provider.refresh(TrackingRefreshIntent.USER_INITIATED)

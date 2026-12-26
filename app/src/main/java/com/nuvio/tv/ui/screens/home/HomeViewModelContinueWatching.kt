@@ -10,6 +10,7 @@ import com.nuvio.tv.core.util.isEpisodeReleaseAired
 import com.nuvio.tv.core.util.parseEpisodeReleaseInstant
 import com.nuvio.tv.core.util.parseEpisodeReleaseLocalDate
 import com.nuvio.tv.core.util.selectEpisodeReleaseValue
+import com.nuvio.tv.data.local.WatchedSeriesStateHolder
 import com.nuvio.tv.data.repository.AddonEpisodeAirDate
 import com.nuvio.tv.data.simkl.SimklLibraryEntry
 import com.nuvio.tv.data.simkl.SimklSyncSnapshot
@@ -821,6 +822,8 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
                 // which uses getWatchedShowEpisodes() as the single source of truth.
                 // No seed-based heuristics here.
                 val allWatchedItems = watchProgressRepository.watchedItems.first()
+                // Every lookup of this cycle's badge job. cwBadgeEpisodeCache only keeps the last few.
+                val badgeLookups = ConcurrentHashMap<String, BadgeLookup>()
                 // --- Async badge evaluation ---
                 // Resolve meta for all series with watched episodes and evaluate badges.
                 // Uses getWatchedShowEpisodes() as the single source of truth.
@@ -840,6 +843,7 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
 
                     val showIdSiblings = watchProgressRepository.getShowIdSiblings()
                     cwLastShowIdSiblings = showIdSiblings
+                    allWatchedEpisodes.keys.forEach { keepBadgeLookup(it, badgeLookups) }
 
                     // Deduplicate IDs using Trakt's sibling mapping (IMDB ↔ TMDB from
                     // the same show). Resolve meta once per show, then cross-cache the
@@ -891,7 +895,7 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
                         firstTimeGroups.map { group ->
                             async {
                                 metaSemaphore.withPermit {
-                                    resolveBadgeGroup(group)
+                                    resolveBadgeGroup(group, badgeLookups)
                                 }
                             }
                         }.awaitAll()
@@ -900,13 +904,18 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
                     // Revalidation: process gently to avoid CPU/memory spikes.
                     if (revalidationGroups.isNotEmpty()) {
                         for (group in revalidationGroups) {
-                            resolveBadgeGroup(group)
+                            resolveBadgeGroup(group, badgeLookups)
                             kotlinx.coroutines.yield()
                         }
                     }
 
-                    // Single badge evaluation after all meta is resolved.
-                    publishBadgeUpdate(allWatchedEpisodes, pipelineProfileId)
+                    // Single badge evaluation after all meta is resolved. That can take a while, so
+                    // read the watched episodes again instead of undoing a change made meanwhile.
+                    publishBadgeUpdate(
+                        watchProgressRepository.getWatchedShowEpisodes(),
+                        pipelineProfileId,
+                        badgeLookups
+                    )
                 }
 
                 // --- CW next-up injection ---
@@ -971,6 +980,7 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
                             .groupBy { it.contentId }
                             .mapNotNull { (_, items) -> choosePreferredNextUpSeed(items, nextUpFromFurthestEpisode) }
                         if (uncachedSeeds.isNotEmpty()) {
+                            uncachedSeeds.mapTo(cwPendingOlderSeedContentIds) { it.contentId }
                             launch(Dispatchers.IO) {
                                 // Process sequentially with yielding to avoid CPU/GC spikes.
                                 // Emit partial updates every few resolved items so user sees
@@ -1099,7 +1109,8 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
                                 // discovered during async inject and persists their
                                 // deadlines so they're skipped on next launch.
                                 val asyncWatchedEpisodes = watchProgressRepository.getWatchedShowEpisodes()
-                                publishBadgeUpdate(asyncWatchedEpisodes, pipelineProfileId)
+                                cwPendingOlderSeedContentIds.removeAll(conclusivelyProcessedOlderContentIds)
+                                publishBadgeUpdate(asyncWatchedEpisodes, pipelineProfileId, badgeLookups)
 
                                 if (conclusivelyProcessedOlderContentIds.isNotEmpty()) {
                                     val itemsToInject = if (cutoffMs != null) {
@@ -2746,7 +2757,10 @@ private suspend fun HomeViewModel.resolveMetaForProgress(
  * Resolves badge episodes for a group of sibling IDs (same show).
  * Resolves only the primary ID, then cross-caches under all siblings.
  */
-private suspend fun HomeViewModel.resolveBadgeGroup(group: List<String>) {
+private suspend fun HomeViewModel.resolveBadgeGroup(
+    group: List<String>,
+    lookups: MutableMap<String, BadgeLookup>
+) {
     for (id in group) {
         val alreadyCached = synchronized(cwBadgeEpisodeCache) {
             cwBadgeEpisodeCache.containsKey("series:$id") ||
@@ -2755,7 +2769,18 @@ private suspend fun HomeViewModel.resolveBadgeGroup(group: List<String>) {
         if (!alreadyCached) {
             resolveBadgeEpisodes(id, "series")
         }
+        keepBadgeLookup(id, lookups)
     }
+}
+
+private class BadgeLookup(val airedEpisodes: Set<Pair<Int, Int>>, val nextContentMs: Long?)
+
+/** Copies the cached badge lookup of [contentId], if it has one, to [lookups]. */
+private fun HomeViewModel.keepBadgeLookup(contentId: String, lookups: MutableMap<String, BadgeLookup>) {
+    val airedEpisodes = synchronized(cwBadgeEpisodeCache) {
+        cwBadgeEpisodeCache["series:$contentId"] ?: cwBadgeEpisodeCache["tv:$contentId"]
+    } ?: return
+    lookups[contentId] = BadgeLookup(airedEpisodes, cwBadgeNextSeasonMs[contentId])
 }
 
 /**
@@ -3109,6 +3134,9 @@ private fun HomeViewModel.clearStaleFullyWatchedForAiredNextUp(
         profileId = pipelineProfileId,
         revalidateAt = toRemove.associateWith { Long.MAX_VALUE }
     ) { ids -> ids - toRemove }
+    if (nextSeason != null && nextEpisode != null) {
+        cwAiredNextUpEpisodes[contentId] = nextSeason to nextEpisode
+    }
     synchronized(cwBadgeEpisodeCache) {
         listOf("series:$contentId", "tv:$contentId").forEach { key ->
             val existing = cwBadgeEpisodeCache[key] ?: return@forEach
@@ -3129,7 +3157,8 @@ private fun HomeViewModel.clearStaleFullyWatchedForAiredNextUp(
 
 private fun HomeViewModel.publishBadgeUpdate(
     allWatchedEpisodes: Map<String, Set<Pair<Int, Int>>>,
-    pipelineProfileId: Int
+    pipelineProfileId: Int,
+    lookups: Map<String, BadgeLookup> = emptyMap()
 ) {
     val validatedNotFullyWatched = mutableSetOf<String>()
     val updatedFullyWatched = allWatchedEpisodes.keys
@@ -3137,6 +3166,8 @@ private fun HomeViewModel.publishBadgeUpdate(
             val cacheKey = "series:$contentId"
             val airedEpisodes = synchronized(cwBadgeEpisodeCache) {
                 cwBadgeEpisodeCache[cacheKey] ?: cwBadgeEpisodeCache["tv:$contentId"]
+            } ?: lookups[contentId]?.let { lookup ->
+                cwAiredNextUpEpisodes[contentId]?.let { lookup.airedEpisodes + it } ?: lookup.airedEpisodes
             } ?: return@filter false
             if (airedEpisodes.isEmpty()) return@filter false
             val watched = allWatchedEpisodes[contentId] ?: return@filter false
@@ -3184,14 +3215,33 @@ private fun HomeViewModel.publishBadgeUpdate(
             }
         }
     }
-    val allValidatedIds = expandedFullyWatched + expandedNotFullyWatched
+    // The older Next Up scan skips validated series, so validating one it has not settled would
+    // leave that series without a card for good.
+    val allValidatedIds = expandedFullyWatched + expandedNotFullyWatched - cwPendingOlderSeedContentIds
     val revalidateAt = buildMap {
         for (contentId in expandedFullyWatched) {
             // Prefer next unaired episode air time (mid-season) over default 7-day TTL.
-            cwBadgeNextSeasonMs[contentId]?.let { put(contentId, it) }
+            (cwBadgeNextSeasonMs[contentId] ?: lookups[contentId]?.nextContentMs)?.let { put(contentId, it) }
         }
+        // Accounts that overflow the badge cache used to look these up again on every launch, which
+        // also noticed a new episode or a series finished on another device. So check them again at
+        // the next release or an earlier stored deadline, and after the default TTL at the latest.
+        // "trakt:" ids are never looked up, so they take no room in the cache.
+        val fitsCache = allWatchedEpisodes.keys.count { !it.startsWith("trakt:") } <= HomeViewModel.MAX_CW_CACHE_SIZE
+        val now = System.currentTimeMillis()
         for (contentId in expandedNotFullyWatched) {
-            put(contentId, Long.MAX_VALUE)
+            put(
+                contentId,
+                if (fitsCache) {
+                    Long.MAX_VALUE
+                } else {
+                    listOfNotNull(
+                        cwBadgeNextSeasonMs[contentId] ?: lookups[contentId]?.nextContentMs,
+                        fullyWatchedSeriesIds.validationDeadline(contentId)?.takeIf { it > now },
+                        now + WatchedSeriesStateHolder.DEFAULT_TTL_MS
+                    ).min()
+                }
+            )
         }
     }
     fullyWatchedSeriesIds.updateIdsWithValidation(

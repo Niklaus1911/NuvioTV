@@ -352,6 +352,25 @@ class WatchedSeriesStateHolderLivenessTest {
     }
 
     @Test
+    fun `a disk-only clear of the deadlines invalidates the profile's in-flight read`() = runTest {
+        val saved = savedWatchedPrefs(setOf("tt_a"), mapOf("tt_a" to Long.MAX_VALUE))
+        val store = HookedPreferencesStore(saved, holdFirstRead = true).also { stores[1] = it }
+        val holder = newHolder()
+        runCurrent()
+
+        activeProfileIds.value = 2
+        holder.clearValidationState(1)
+        activeProfileIds.value = 1
+        runCurrent()
+        store.releaseFirstRead()
+        assertAwaitLoadedCompletes(holder, 1)
+
+        assertEquals(setOf("tt_a"), holder.fullyWatchedSeriesIds.value)
+        assertFalse(holder.hasBeenValidated("tt_a"))
+        assertEquals(2, store.reads)
+    }
+
+    @Test
     fun `a disk-only clear for another profile leaves the active read alone`() = runTest {
         val store = HookedPreferencesStore(savedWatchedPrefs(setOf("tt_a")), holdFirstRead = true).also { stores[1] = it }
         val holder = newHolder()
