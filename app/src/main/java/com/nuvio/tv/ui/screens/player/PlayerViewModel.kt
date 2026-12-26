@@ -395,11 +395,21 @@ class PlayerViewModel @Inject constructor(
             } else null
         } else null
 
+        val selectedSubtitleUrl = controller.uiState.value.selectedAddonSubtitle?.url
+        val preferredLanguages = controller.uiState.value.subtitleStyle.let {
+            listOfNotNull(it.preferredLanguage, it.secondaryPreferredLanguage)
+        }
+
         viewModelScope.launch {
             val cachedSubtitles = subtitleInputs?.let { inputs ->
                 try {
                     withTimeoutOrNull(10_000L) {
-                        subtitleFileCache.cacheSubtitles(inputs, controller.playingSubtitleEpisode())
+                        subtitleFileCache.cacheSubtitles(
+                            inputs,
+                            controller.playingSubtitleEpisode(),
+                            preferredLanguages,
+                            selectedSubtitleUrl,
+                        )
                     }
                 } catch (_: Exception) {
                     // Subtitle forwarding is best-effort; the external launch must still proceed.
