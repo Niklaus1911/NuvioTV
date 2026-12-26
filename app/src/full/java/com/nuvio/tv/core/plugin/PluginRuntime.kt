@@ -744,8 +744,8 @@ class PluginRuntime @Inject constructor() {
                 return out;
             }
 
-            function __fetch_base64_to_bytes(value) {
-                var binary = atob(value || '');
+            function __fetch_base64_to_bytes(value, decode) {
+                var binary = decode(value || '');
                 var bytes = new Uint8Array(binary.length);
                 for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
                 return bytes;
@@ -789,7 +789,9 @@ class PluginRuntime @Inject constructor() {
 
                 var result = __native_fetch(url, method, JSON.stringify(headers), body.kind, body.value, followRedirects);
                 var parsed = JSON.parse(result);
-                var responseBytes = __fetch_base64_to_bytes(parsed.bodyBase64);
+                // Decoding is slow in JS and only arrayBuffer() needs it, so it waits for the first call.
+                var decodeBase64 = atob;
+                var responseBytes = null;
 
                 if (signal && signal.aborted) {
                     var postErr = new Error('The operation was aborted.');
@@ -807,10 +809,13 @@ class PluginRuntime @Inject constructor() {
                             return parsed.headers[name.toLowerCase()] || null;
                         }
                     },
-                    arrayBuffer: function() {
+                    arrayBuffer: async function() {
+                        if (responseBytes === null) {
+                            responseBytes = __fetch_base64_to_bytes(parsed.bodyBase64, decodeBase64);
+                        }
                         var copy = new Uint8Array(responseBytes.length);
                         copy.set(responseBytes);
-                        return Promise.resolve(copy.buffer);
+                        return copy.buffer;
                     },
                     text: function() {
                         return Promise.resolve(parsed.body);
