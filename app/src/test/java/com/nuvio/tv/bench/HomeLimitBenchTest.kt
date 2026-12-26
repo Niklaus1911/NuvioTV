@@ -316,7 +316,13 @@ class HomeLimitBenchTest {
         private val half = rttMs * 500_000
         private var freeAt = 0L
         private val pool = Executors.newCachedThreadPool()
-        private val timer = Executors.newSingleThreadScheduledExecutor()
+        /** Absolute time first, then insertion order, so the bytes of a connection never overtake each other. */
+        private class Event(val ns: Long, val seq: Long, val run: () -> Unit) : java.util.concurrent.Delayed {
+            override fun getDelay(unit: java.util.concurrent.TimeUnit) = unit.convert(ns - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS)
+            override fun compareTo(other: java.util.concurrent.Delayed) = compareValuesBy(this, other as Event, { it.ns }, { it.seq })
+        }
+        private val events = java.util.concurrent.DelayQueue<Event>()
+        private val eventSeq = java.util.concurrent.atomic.AtomicLong()
         private val names = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
         private val server = okhttp3.mockwebserver.MockWebServer().apply {
             serverSocketFactory = object : javax.net.ServerSocketFactory() {
@@ -351,7 +357,7 @@ class HomeLimitBenchTest {
             }
         }
         private fun at(ns: Long, block: () -> Unit) {
-            runCatching { timer.schedule({ runCatching(block) }, ns - System.nanoTime(), java.util.concurrent.TimeUnit.NANOSECONDS) }
+            events.put(Event(ns, eventSeq.incrementAndGet(), block))
         }
         val dns = object : okhttp3.Dns {
             override fun lookup(hostname: String): List<java.net.InetAddress> {
@@ -359,6 +365,7 @@ class HomeLimitBenchTest {
                 return listOf(java.net.InetAddress.getByName("127.0.0.1"))
             }
         }
+        init { pool.execute { runCatching { while (true) { val e = events.take(); runCatching(e.run) } } } }
         init { pool.execute { while (true) { val s = runCatching { listener.accept() }.getOrNull() ?: break; pool.execute { runCatching { connect(s) } } } } }
 
         private fun connect(client: java.net.Socket) {
@@ -391,7 +398,7 @@ class HomeLimitBenchTest {
             }
             at(maxOf(System.nanoTime(), synchronized(this) { freeAt }) + half, close)
         }
-        override fun close() { listener.close(); pool.shutdownNow(); timer.shutdownNow(); runCatching { server.shutdown() } }
+        override fun close() { listener.close(); pool.shutdownNow(); runCatching { server.shutdown() } }
     }
 
     /** Open requests, running downloads and how long headers took, for one client. */
@@ -435,6 +442,7 @@ class HomeLimitBenchTest {
                         if (round > 0) results.merge(c to prefetch, listOf(Row(first, top4, all, calls))) { a, b -> a + b }
                         if (all < 0) out("home-https-lost", "round" to round, "http2" to c.http2, "kbit" to c.kbit, "rtt" to c.rtt, "rowKb" to c.kb, "addons" to c.addons, "thinkMs" to c.thinkMs,
                             "answered" to calls.headerMs.size, "failures" to calls.failures.toList(), "unfinished" to calls.unfinished())
+                        else calls.failures.firstOrNull()?.let { out("home-https-failure", "round" to round, "what" to it) }
                         client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll()
                     }
                 }
