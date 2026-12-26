@@ -25,17 +25,21 @@ import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -66,6 +70,23 @@ class StreamBadgeUpdatesTest {
         unmockkObject(StreamAutoPlaySelector)
         Dispatchers.resetMain()
         main.close()
+    }
+
+    @Test
+    fun `a long list is badged in few steps and the first one is still five streams`() = runBlocking<Unit> {
+        val answer = AddonStreams("Addon", null, List(503, ::stream))
+        val vm = viewModel(StreamBadgePresentation(badgeStore), answer, searchEnds = false)
+        val badgedCounts = Collections.synchronizedList(mutableListOf<Int>())
+        val watcher = CoroutineScope(Dispatchers.Unconfined)
+        watcher.launch { vm.uiState.collect { state -> badgedCounts += state.allStreams.count { it.badges.isNotEmpty() } } }
+
+        val badged = withTimeout(20_000) { vm.uiState.first { s -> s.allStreams.isNotEmpty() && s.allStreams.all { it.badges.isNotEmpty() } } }
+        watcher.cancel()
+
+        assertEquals(StreamBadgePresentation(badgeStore).apply(listOf(answer), rules), badged.addonStreams)
+        val steps = badgedCounts.filter { it > 0 }.distinct()
+        assertEquals(5, steps.first())
+        assertTrue("badge steps: $steps", steps.size <= 8)
     }
 
     @Test

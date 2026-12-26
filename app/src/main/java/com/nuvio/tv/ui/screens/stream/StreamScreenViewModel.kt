@@ -254,13 +254,21 @@ class StreamScreenViewModel @Inject constructor(
             while (pending.isNotEmpty()) {
                 val allNewStreams = pending.flatMap { it.streams }
                 val chunks = allNewStreams.chunked(5)
+                val badgedByKey = HashMap<String, Stream>()
+                var matchedCount = 0
+                var publishAt = 0
                 for (chunk in chunks) {
                     ensureActive()
                     val chunkGroup = AddonStreams(addonName = "", addonLogo = null, streams = chunk)
                     val badgedChunk = streamBadgePresentation.apply(listOf(chunkGroup))
                         .firstOrNull()?.streams ?: chunk
                     ensureActive()
-                    val badgedByKey = badgedChunk.associateBy { it.badgeMergeKey() }
+                    badgedChunk.associateByTo(badgedByKey) { it.badgeMergeKey() }
+                    matchedCount += chunk.size
+                    // Each publication rebuilds and compares the whole list, on the main thread too.
+                    // Double the step: the first badges still show at once, a long list stays cheap.
+                    if (matchedCount < publishAt && matchedCount < allNewStreams.size) continue
+                    publishAt = matchedCount * 2
                     updateUiStateIfChanged { state ->
                         state.withAddonStreams(state.addonStreams.map { group ->
                             group.copy(
@@ -271,6 +279,7 @@ class StreamScreenViewModel @Inject constructor(
                             )
                         })
                     }
+                    badgedByKey.clear()
                 }
                 // Mark processed addons as done
                 badgedAddonNames = badgedAddonNames + pending.map { it.addonName }.toSet()
