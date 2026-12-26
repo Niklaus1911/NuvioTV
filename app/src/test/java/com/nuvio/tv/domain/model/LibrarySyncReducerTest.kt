@@ -7,6 +7,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 class LibrarySyncReducerTest {
     @Test
@@ -259,6 +260,83 @@ class LibrarySyncReducerTest {
         assertEquals(state, LibrarySyncReducer.setStatusLocal(state, "show", "movie", TrackingListStatus.DROPPED, 10L))
         assertEquals(state, LibrarySyncReducer.setStatusLocal(state, "show", "movie", TrackingListStatus.WATCHING, 30L))
         assertEquals(state, LibrarySyncReducer.setStatusLocal(state, "missing", "movie", TrackingListStatus.DROPPED, 30L))
+    }
+
+    @Test
+    fun statusBatchMatchesApplyingChangesOneByOne() {
+        val random = Random(10)
+        val ids = listOf("a", "b", "c", "d", "e", " a ", "")
+        val types = listOf("movie", "Movie", "series", " SERIES ", "")
+        fun key() = LibrarySyncKey(ids.random(random), types.random(random))
+        var skipped = 0
+        var applied = 0
+
+        repeat(5_000) { round ->
+            val state = LibrarySyncState(
+                items = List(random.nextInt(9)) {
+                    libraryItem(
+                        id = ids.random(random),
+                        addedAt = it.toLong(),
+                        status = (TrackingListStatus.entries + null).random(random),
+                        statusUpdatedAt = random.nextLong(6)
+                    ).copy(type = types.random(random))
+                },
+                deltaCursorEventId = random.nextLong(-1, 4),
+                deltaInitialized = random.nextBoolean(),
+                pendingUpsertKeys = List(random.nextInt(4)) { key() },
+                pendingDeleteKeys = List(random.nextInt(4)) { key() },
+                mutationRevision = random.nextLong(-1, 4)
+            )
+            val changes = List(random.nextInt(9)) {
+                val key = key()
+                LibraryStatusChange(key.contentId, key.contentType, TrackingListStatus.entries.random(random), random.nextLong(10))
+            }
+
+            val start = LibrarySyncReducer.sanitize(state)
+            val expected = changes.fold(start) { current, change ->
+                LibrarySyncReducer.setStatusLocal(
+                    current, change.contentId, change.contentType, change.status, change.statusUpdatedAt
+                )
+            }
+
+            assertEquals("round $round: $changes on $state", expected, LibrarySyncReducer.setStatusesLocal(state, changes))
+            val steps = (expected.mutationRevision - start.mutationRevision).toInt()
+            applied += steps
+            skipped += changes.size - steps
+        }
+        assertTrue("applied $applied, skipped $skipped", applied > 1_000 && skipped > 1_000)
+    }
+
+    @Test
+    fun statusBatchCountsEveryAppliedChangeAndKeepsOrder() {
+        val state = LibrarySyncState(
+            items = listOf("a", "b", "c").map { libraryItem(it, status = TrackingListStatus.WATCHING, statusUpdatedAt = 10L) },
+            deltaInitialized = true,
+            pendingUpsertKeys = listOf(LibrarySyncKey("c", "movie")),
+            mutationRevision = 4L
+        )
+
+        val result = LibrarySyncReducer.setStatusesLocal(
+            state,
+            listOf(
+                LibraryStatusChange("c", "MOVIE", TrackingListStatus.DROPPED, 20L),
+                LibraryStatusChange("a", "movie", TrackingListStatus.COMPLETED, 20L),
+                LibraryStatusChange("c", "movie", TrackingListStatus.ON_HOLD, 15L),
+                LibraryStatusChange("c", "movie", TrackingListStatus.COMPLETED, 30L),
+                LibraryStatusChange("missing", "movie", TrackingListStatus.COMPLETED, 30L)
+            )
+        )
+
+        assertEquals(
+            listOf(
+                Triple("a", TrackingListStatus.COMPLETED, 20L),
+                Triple("b", TrackingListStatus.WATCHING, 10L),
+                Triple("c", TrackingListStatus.COMPLETED, 30L)
+            ),
+            result.items.map { Triple(it.id, it.status, it.statusUpdatedAt) }
+        )
+        assertEquals(listOf("c", "a"), result.pendingUpsertKeys.map { it.contentId })
+        assertEquals(7L, result.mutationRevision)
     }
 
     @Test

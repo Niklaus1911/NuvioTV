@@ -87,6 +87,37 @@ object LibrarySyncReducer {
         )
     }
 
+    /** Same result as calling [setStatusLocal] for each change in order, without a full library pass per change. */
+    fun setStatusesLocal(
+        state: LibrarySyncState,
+        changes: List<LibraryStatusChange>
+    ): LibrarySyncState {
+        val current = sanitize(state)
+        val items = current.items.toItemMap()
+        val pendingUpserts = current.pendingUpsertKeys.toKeyMap()
+        var applied = 0L
+
+        changes.forEach { change ->
+            val identity = librarySyncIdentity(change.contentId, change.contentType)
+            val existing = items[identity] ?: return@forEach
+            if (existing.status == change.status || change.statusUpdatedAt <= existing.statusUpdatedAt) return@forEach
+
+            items[identity] = existing.copy(
+                status = change.status,
+                statusUpdatedAt = change.statusUpdatedAt
+            )
+            pendingUpserts[identity] = existing.toLibrarySyncKey()
+            applied += 1L
+        }
+        if (applied == 0L) return current
+
+        return current.copy(
+            items = items.values.toList(),
+            pendingUpsertKeys = pendingUpserts.values.toList(),
+            mutationRevision = current.mutationRevision + applied
+        )
+    }
+
     fun deleteLocal(
         state: LibrarySyncState,
         contentId: String,
