@@ -3,6 +3,8 @@ package com.nuvio.tv.data.repository
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.nuvio.tv.core.network.AddonRequestLimiter
+import com.nuvio.tv.core.network.AddonResponse
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.network.safeApiCall
 import com.nuvio.tv.core.poster.withCustomPosterUrls
@@ -33,8 +35,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -71,11 +71,11 @@ class CatalogRepositoryImpl(
         private const val TAG = "CatalogRepository"
         private const val PREFETCH_TTL_MS = 30_000L
         private const val IN_FLIGHT_PREFETCH_MAX_AGE_MS = PREFETCH_TTL_MS * 2L
-        private const val MAX_PREFETCH_CONCURRENCY = 3
     }
 
     private class PrefetchedCatalogEntry(
         val createdAtMs: Long,
+        val response: AddonResponse,
         val deferred: Deferred<NetworkResult<CatalogRow>>,
         @Volatile var completedAtMs: Long? = null
     ) {
@@ -91,7 +91,7 @@ class CatalogRepositoryImpl(
     }
 
     private val prefetchScope = CoroutineScope(SupervisorJob() + prefetchDispatcher)
-    private val prefetchSemaphore = Semaphore(MAX_PREFETCH_CONCURRENCY)
+    private val prefetchLimiter = AddonRequestLimiter()
     private val prefetchedCatalogs = ConcurrentHashMap<String, PrefetchedCatalogEntry>()
 
     init {
@@ -146,11 +146,12 @@ class CatalogRepositoryImpl(
         if (existing != null && !existing.isExpired(now)) {
             return
         }
+        val response = AddonResponse()
         val deferred = prefetchScope.async {
             if (activeProfileIdFlow != null && activeProfileIdFlow.value != targetProfileId) {
                 throw CancellationException("Active profile changed before catalog prefetch")
             }
-            prefetchSemaphore.withPermit {
+            prefetchLimiter.withPermit(addonBaseUrl, response) {
                 if (activeProfileIdFlow != null && activeProfileIdFlow.value != targetProfileId) {
                     throw CancellationException("Active profile changed during catalog prefetch")
                 }
@@ -170,7 +171,7 @@ class CatalogRepositoryImpl(
                 )
             }
         }
-        val entry = PrefetchedCatalogEntry(now, deferred)
+        val entry = PrefetchedCatalogEntry(now, response, deferred)
         deferred.invokeOnCompletion { entry.completedAtMs = elapsedRealtimeMs() }
         val previous = prefetchedCatalogs.put(cacheKey, entry)
         previous?.deferred?.cancel()
@@ -252,6 +253,11 @@ class CatalogRepositoryImpl(
             val prefetched = prefetchedCatalogs[cacheKey]
             if (prefetched != null && !prefetched.isExpired(now)) {
                 val wasDone = prefetched.deferred.isCompleted
+                if (!wasDone) {
+                    // The caller's own limiter must see that the prefetch it waits for is being answered.
+                    val callerResponse = currentCoroutineContext()[AddonResponse]
+                    prefetched.response.started.invokeOnCompletion { callerResponse?.started?.complete() }
+                }
                 val result = try {
                     prefetched.deferred.await()
                 } catch (error: CancellationException) {
@@ -322,7 +328,7 @@ class CatalogRepositoryImpl(
             "Fetching catalog addonId=$addonId addonName=$addonName type=$type catalogId=$catalogId skip=$skip skipStep=$skipStep supportsSkip=$supportsSkip url=$url"
         )
 
-        return when (val result = safeApiCall(context) { api.getCatalog(url) }) {
+        return when (val result = safeApiCall(context) { api.getCatalog(url, currentCoroutineContext()[AddonResponse]) }) {
             is NetworkResult.Success -> {
                 val rawItemCount = result.data.metas.size
                 val posterPattern = layoutPreferenceDataStore.customPosterUrlPattern
