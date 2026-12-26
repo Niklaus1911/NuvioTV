@@ -169,7 +169,7 @@ private fun PlayerRuntimeController.maybeLoadSubtitleAutoSyncCues(force: Boolean
                 subtitleAutoSyncLoading = true,
                 subtitleAutoSyncError = null,
                 subtitleAutoSyncStatus = null,
-                subtitleAutoSyncCues = if (force) emptyList() else it.subtitleAutoSyncCues,
+                subtitleAutoSyncCues = emptyList(),
                 subtitleAutoSyncCapturedVideoMs = if (force) null else it.subtitleAutoSyncCapturedVideoMs,
                 subtitleAutoSyncLoadedTrackKey = selectedTrackKey
             )
@@ -181,12 +181,14 @@ private fun PlayerRuntimeController.maybeLoadSubtitleAutoSyncCues(force: Boolean
                 selectedSubtitle.lang,
                 selectedSubtitle.headers
             )
-            val parsedCues = PlayerSubtitleRtlFix.fixSyncCues(
-                PlayerSubtitleCueParser.parseFromText(
-                    rawText = rawSubtitleBody,
-                    sourceUrl = selectedSubtitle.url
-                ).filter { cue -> cue.text.isNotBlank() }
-            )
+            val parsedCues = withContext(Dispatchers.Default) {
+                PlayerSubtitleRtlFix.fixSyncCues(
+                    PlayerSubtitleCueParser.parseFromText(
+                        rawText = rawSubtitleBody,
+                        sourceUrl = selectedSubtitle.url
+                    ).filter { cue -> cue.text.isNotBlank() }
+                )
+            }
 
             if (_uiState.value.selectedAddonSubtitle?.autoSyncTrackKey() != selectedTrackKey) {
                 return@launch
