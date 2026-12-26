@@ -95,11 +95,11 @@ class TvRecommendationManager @Inject constructor(
                     val posterPattern = recommendationPosterPattern()
                     val decorated = items.withCustomPosterArt(posterPattern)
                     val currentInternalIds = decorated.map { programBuilder.watchNextId(it) }.toSet()
-                    val existingInternalIds = programBuilder.getAllWatchNextInternalIds()
+                    val rowIds = programBuilder.getWatchNextRowIds()
 
                     // Remove only stale programs that are no longer in CW
-                    (existingInternalIds - currentInternalIds).forEach { staleId ->
-                        programBuilder.removeWatchNextProgram(staleId)
+                    rowIds?.filterKeys { it !in currentInternalIds }?.forEach { (staleId, rowId) ->
+                        programBuilder.removeWatchNextProgram(rowId)
                         syncedFingerprints.remove(staleId)
                     }
 
@@ -130,7 +130,7 @@ class TvRecommendationManager @Inject constructor(
                         }
 
                         val program = programBuilder.buildWatchNextProgram(p)
-                        programBuilder.upsertWatchNextProgram(program, id)
+                        programBuilder.upsertWatchNextProgram(program, id, rowIds)
                         syncedFingerprints[id] = newFingerprint
                     }
                 } catch (e: Exception) {

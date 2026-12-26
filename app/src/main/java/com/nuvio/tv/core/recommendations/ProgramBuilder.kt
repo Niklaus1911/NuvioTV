@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.recommendations
 
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -73,26 +74,31 @@ class ProgramBuilder @Inject constructor(
         return builder.build()
     }
 
-    fun upsertWatchNextProgram(program: WatchNextProgram, internalId: String) {
+    /** [rowIds] is the result of [getWatchNextRowIds]; without it the row is looked up in the provider. */
+    fun upsertWatchNextProgram(
+        program: WatchNextProgram,
+        internalId: String,
+        rowIds: MutableMap<String, Long>? = null
+    ) {
         try {
-            val existingId = findWatchNextByInternalId(internalId)
+            val existingId = if (rowIds != null) rowIds[internalId] else findWatchNextByInternalId(internalId)
             if (existingId != null) {
                 val uri = TvContractCompat.buildWatchNextProgramUri(existingId)
                 context.contentResolver.update(uri, program.toContentValues(), null, null)
             } else {
-                context.contentResolver.insert(
+                val inserted = context.contentResolver.insert(
                     TvContractCompat.WatchNextPrograms.CONTENT_URI,
                     program.toContentValues()
                 )
+                if (rowIds != null && inserted != null) rowIds[internalId] = ContentUris.parseId(inserted)
             }
         } catch (_: Exception) {
         }
     }
 
-    fun removeWatchNextProgram(internalId: String) {
+    fun removeWatchNextProgram(rowId: Long) {
         try {
-            val existingId = findWatchNextByInternalId(internalId) ?: return
-            val uri = TvContractCompat.buildWatchNextProgramUri(existingId)
+            val uri = TvContractCompat.buildWatchNextProgramUri(rowId)
             context.contentResolver.delete(uri, null, null)
         } catch (_: Exception) {
         }
@@ -129,29 +135,35 @@ class ProgramBuilder @Inject constructor(
         }
     }
 
-    fun getAllWatchNextInternalIds(): Set<String> {
-        val result = mutableSetOf<String>()
+    /**
+     * Row id of every Watch Next program of ours by internal id, read in one scan.
+     * Null when the scan failed, so that callers do not mistake it for an empty table.
+     */
+    fun getWatchNextRowIds(): MutableMap<String, Long>? =
         try {
-            val cursor = context.contentResolver.query(
+            context.contentResolver.query(
                 TvContractCompat.WatchNextPrograms.CONTENT_URI,
-                arrayOf(TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID),
+                arrayOf(
+                    TvContractCompat.WatchNextPrograms._ID,
+                    TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID
+                ),
                 null, null, null
-            )
-            cursor?.use {
-                val idIdx = it.getColumnIndex(TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID)
-                if (idIdx >= 0) {
-                    while (it.moveToNext()) {
-                        val providerId = it.getString(idIdx)
-                        if (providerId?.startsWith("wn_") == true) {
-                            result.add(providerId)
-                        }
+            )?.use {
+                val pkIdx = it.getColumnIndexOrThrow(TvContractCompat.WatchNextPrograms._ID)
+                val idIdx = it.getColumnIndexOrThrow(TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID)
+                val result = mutableMapOf<String, Long>()
+                while (it.moveToNext()) {
+                    val providerId = it.getString(idIdx)
+                    // The first row wins, as in findWatchNextByInternalId.
+                    if (providerId?.startsWith("wn_") == true && providerId !in result) {
+                        result[providerId] = it.getLong(pkIdx)
                     }
                 }
+                result
             }
         } catch (_: Exception) {
+            null
         }
-        return result
-    }
 
     fun clearAllWatchNextPrograms() {
         var cursor: android.database.Cursor? = null
