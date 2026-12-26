@@ -257,7 +257,7 @@ private fun PlayerRuntimeController.handlePartyMediaChange(media: PartyMedia) {
     if (media.key == partyKey) return
     val next = _uiState.value.nextEpisode
     if (media.metaId == contentId && next != null && next.hasAired && next.season == media.season && next.episode == media.episode) {
-        playNextEpisode(userInitiated = true)
+        playNextEpisode(userInitiated = true, skipCountdown = false)
         return
     }
     showPartyPanel()
