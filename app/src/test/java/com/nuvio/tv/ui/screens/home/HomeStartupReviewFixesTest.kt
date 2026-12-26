@@ -632,6 +632,51 @@ class HomeStartupReviewFixesTest {
 
     // endregion
 
+    // region An addon that never answers
+
+    @Test
+    fun `rows of a healthy addon load while another addon never answers`() = runHomeTest {
+        val healthyIds = (1..4).map { "healthy$it" }
+        val silentGates = catalogGates("silent1", "silent2", "silent3", "silent4")
+        val requested = mutableListOf<String>()
+        val viewModel = newViewModel(
+            catalogRepository = fakeCatalogRepository { catalogId ->
+                requested += catalogId
+                flow {
+                    emit(NetworkResult.Loading)
+                    emit(
+                        silentGates[catalogId]?.await()
+                            ?: NetworkResult.Success(testRow("healthy", catalogId))
+                    )
+                }
+            }
+        )
+        val addons = listOf(testAddon("silent", silentGates.keys.toList()), testAddon("healthy", healthyIds))
+        viewModel._uiState.value = HomeUiState(homeLayout = HomeLayout.GRID, layoutPreferencesReady = true, isLoading = true)
+
+        viewModel.loadAllCatalogsPipeline(addons, installedAddonsLoaded = true)
+        advance(3_000)
+        assertEquals(healthyIds, viewModel.visibleCatalogIds())
+        assertEquals(4, viewModel.pendingCatalogLoads)
+        assertFalse("At most three requests per addon", "silent4" in requested)
+
+        // A reload cancels the stalled loads, so the new generation starts with every permit free.
+        requested.clear()
+        viewModel.loadAllCatalogsPipeline(addons, forceReload = true, installedAddonsLoaded = true)
+        advance(3_000)
+        assertEquals(listOf("silent1", "silent2", "silent3") + healthyIds, requested)
+        assertEquals(4, viewModel.pendingCatalogLoads)
+
+        // Late answers still land in Home order, above the rows that loaded first.
+        silentGates.forEach { (id, gate) -> gate.complete(NetworkResult.Success(testRow("silent", id))) }
+        advance(1_000)
+        assertEquals(silentGates.keys.toList() + healthyIds, viewModel.visibleCatalogIds())
+        assertEquals(0, viewModel.pendingCatalogLoads)
+        assertFalse(viewModel.catalogsLoadInProgress)
+    }
+
+    // endregion
+
     // region MDBList, hero and episode shuffle
 
     @Test
