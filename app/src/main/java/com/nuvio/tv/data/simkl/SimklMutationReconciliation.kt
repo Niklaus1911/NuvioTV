@@ -68,11 +68,11 @@ private fun SimklSyncSnapshot.withHistoryMutations(
     committedAtEpochMs: Long,
     entryIndex: SimklEntryIndex? = null
 ): SimklSyncSnapshot {
-    var updated = this
-    mutations.forEachIndexed { idx, mutation ->
+    var updated = SimklIndexedSnapshotUpdate(this, entryIndex)
+    mutations.forEach { mutation ->
         val request = mutation.request
         val mediaType = mutation.mediaType ?: request.media.kind.toSimklMediaType()
-        updated = updated.applyScrobbleResult(
+        updated = updated.snapshot.applyScrobbleResultWithIndex(
             result = SimklScrobbleResult(
                 outcome = SimklScrobbleOutcome.SCROBBLE,
                 playbackId = null,
@@ -89,19 +89,21 @@ private fun SimklSyncSnapshot.withHistoryMutations(
                 watchedAt = request.watchedAtEpochMs?.epochMsToUtcIso()
             ),
             committedAtEpochMs = committedAtEpochMs,
-            entryIndex = if (idx == 0) entryIndex else null
+            entryIndex = updated.entryIndex
         )
-        updated = updated.withResolvedHistoryStatus(mutation)
+        updated = updated.snapshot.withResolvedHistoryStatus(mutation, updated.entryIndex)
     }
-    return updated
+    return updated.snapshot
 }
 
 private fun SimklSyncSnapshot.withResolvedHistoryStatus(
-    mutation: SimklResolvedHistoryMutation
-): SimklSyncSnapshot {
+    mutation: SimklResolvedHistoryMutation,
+    entryIndex: SimklEntryIndex?
+): SimklIndexedSnapshotUpdate {
     val target = mutation.request.media.toSimklMedia()
-    val index = entries.indexOfMatchingMediaLinear(target)
-    val existing = entries.getOrNull(index) ?: return this
+    val index = entryIndex?.indexOfMatchingMedia(entries, target)
+        ?: entries.indexOfMatchingMediaLinear(target)
+    val existing = entries.getOrNull(index) ?: return SimklIndexedSnapshotUpdate(this, entryIndex)
     val mediaType = mutation.mediaType ?: existing.mediaType
     val media = existing.media ?: target
     val updated = existing.copy(
@@ -111,7 +113,11 @@ private fun SimklSyncSnapshot.withResolvedHistoryStatus(
         show = media.takeIf { mediaType != SimklMediaType.MOVIES },
         movie = media.takeIf { mediaType == SimklMediaType.MOVIES }
     )
-    return copy(entries = entries.toMutableList().apply { this[index] = updated })
+    val updatedEntries = entries.toMutableList().apply { this[index] = updated }
+    return SimklIndexedSnapshotUpdate(
+        snapshot = copy(entries = updatedEntries),
+        entryIndex = entryIndex?.withUpdatedEntry(updatedEntries, index, updated)
+    )
 }
 
 /**

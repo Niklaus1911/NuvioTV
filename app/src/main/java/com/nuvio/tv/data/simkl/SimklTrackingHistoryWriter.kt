@@ -62,8 +62,8 @@ class SimklTrackingHistoryWriter @Inject constructor(
         val resolved = pushableItems.map { item ->
             val catalogue = snapshot.enrichMediaReference(item.media, entryIndex)
             val enriched = catalogue.resolveAnimeEpisodeForSimkl()
-            val wasWatched = snapshot.priorWatchForMark(catalogue, enriched).wasWatched
-            val repeatViewing = wasWatched || snapshot.markContinuesRunningRewatch(enriched)
+            val wasWatched = snapshot.priorWatchForMark(catalogue, enriched, entryIndex).wasWatched
+            val repeatViewing = wasWatched || snapshot.markContinuesRunningRewatch(enriched, entryIndex)
             val write = if (
                 shouldRecordSimklRewatchOnMark(
                     mode = mode,

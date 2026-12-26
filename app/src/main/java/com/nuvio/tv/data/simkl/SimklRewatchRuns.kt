@@ -380,12 +380,14 @@ internal fun List<SimklLibraryEntry>.rewatchSessionEnded(rewatchId: Long): Boole
  * watch, and a mark of a new episode must not be pulled into the run.
  */
 internal fun SimklSyncSnapshot.markContinuesRunningRewatch(
-    media: TrackingMediaReference
+    media: TrackingMediaReference,
+    entryIndex: SimklEntryIndex? = null
 ): Boolean {
     val episode = media.episode ?: return false
     val target = media.toSimklMedia()
-    val entry = entries.firstOrNull { entry -> entry.media?.matchesTarget(target) == true }
-        ?: return false
+    val index = entryIndex?.indexOfMatchingMedia(entries, target)
+        ?: entries.indexOfMatchingMediaLinear(target)
+    val entry = entries.getOrNull(index) ?: return false
     if (entry.seasons.any { season -> season.episodes.any { item -> item.watchedAt != null } }) {
         return false
     }
@@ -441,6 +443,7 @@ private fun List<SimklLibraryEntry>.runningSessionsForWrite(
 ): List<SimklLibraryEntry> {
     val target = media.toSimklMedia()
     val running = filter { entry -> entry.isRewatch && entry.isRunningRewatchSession() }
+    if (running.isEmpty()) return emptyList()
     val direct = running.filter { entry -> entry.media?.matchesTarget(target) == true }
     // A write without a season names its item by its own ids (an anime written flat, by the anime
     // id of that season's item), so only that item's sessions are its own. Looking through the
