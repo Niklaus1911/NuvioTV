@@ -367,8 +367,18 @@ internal class SimklEntryIndex private constructor(
     }
 }
 
-private fun SimklMedia.normalizedTitleKey(): String? =
-    title?.trim()?.takeIf(String::isNotEmpty)?.lowercase()
+/** Folds case as `equals(ignoreCase = true)` does. `lowercase()` keeps `İ` and `ı` apart from `i`. */
+private fun SimklMedia.normalizedTitleKey(): String? {
+    val trimmed = title?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    return buildString(trimmed.length) {
+        var position = 0
+        while (position < trimmed.length) {
+            val codePoint = trimmed.codePointAt(position)
+            appendCodePoint(Character.toLowerCase(Character.toUpperCase(codePoint)))
+            position += Character.charCount(codePoint)
+        }
+    }
+}
 
 internal inline fun TrackingExternalIds.forEachAliasKey(action: (String) -> Unit) {
     simkl?.let { action("simkl:$it") }
