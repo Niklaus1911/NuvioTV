@@ -35,9 +35,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -45,6 +51,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Response
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -304,7 +311,7 @@ class TmdbMetadataServiceTest {
             )
         }
 
-        val service = TmdbMetadataService(api)
+        val service = TmdbMetadataService(api, StandardTestDispatcher(testScheduler))
 
         val data = service.fetchEntityBrowse(
             entityKind = TmdbEntityKind.COMPANY,
@@ -379,7 +386,7 @@ class TmdbMetadataServiceTest {
             api.discoverMovies(any(), any(), any(), any(), any(), any(), any())
         } throws AssertionError("movie discovery must not run for networks")
 
-        val service = TmdbMetadataService(api)
+        val service = TmdbMetadataService(api, StandardTestDispatcher(testScheduler))
 
         val data = service.fetchEntityBrowse(
             entityKind = TmdbEntityKind.NETWORK,
@@ -397,6 +404,161 @@ class TmdbMetadataServiceTest {
         assertTrue(tvCalls.all { it.withStatus == "0|3|4" })
         assertNull(tvCalls.firstOrNull { it.sortBy == "popularity.desc" }?.voteCountGte)
         assertEquals(200, tvCalls.first { it.sortBy == "vote_average.desc" }.voteCountGte)
+    }
+
+    @Test
+    fun `entity browse loads header and rails together and keeps rail order`() = runTest {
+        val api = mockk<TmdbApi>()
+        var active = 0
+        var maxActive = 0
+        suspend fun <T> tracked(delayMs: Long, value: T): T {
+            maxActive = maxOf(maxActive, ++active)
+            delay(delayMs)
+            active--
+            return value
+        }
+        coEvery { api.getCompanyDetails(99, any()) } coAnswers {
+            tracked(1_000, Response.success(TmdbCompanyDetailsResponse(id = 99, name = "Acme")))
+        }
+        // The first rail answers last.
+        var nextDelay = 900L
+        api.stubDiscover { rail, page ->
+            nextDelay -= 100
+            tracked(nextDelay, discoverPage("$rail p$page", totalPages = 2))
+        }
+        val service = TmdbMetadataService(api, StandardTestDispatcher(testScheduler))
+
+        val data = service.browseCompany()
+
+        assertEquals(7, maxActive)
+        assertEquals("Acme", data?.header?.name)
+        assertEquals(COMPANY_RAILS.map { "$it p1" }, data?.rails?.map { it.items.single().name })
+        assertEquals(
+            TmdbEntityRailType.values().toList() + TmdbEntityRailType.values(),
+            data?.rails?.map { it.railType }
+        )
+        assertTrue(data?.rails.orEmpty().all { it.hasMore && it.currentPage == 1 })
+
+        val secondPage = service.fetchEntityRailPage(
+            TmdbEntityKind.COMPANY, 99, TmdbEntityMediaType.MOVIE, TmdbEntityRailType.POPULAR, "en", page = 2
+        )
+        assertEquals("movie popularity.desc p2", secondPage.items.single().name)
+        assertFalse(secondPage.hasMore)
+    }
+
+    @Test
+    fun `entity browse left while loading does not cache a half-built page`() = runTest {
+        val api = mockk<TmdbApi>()
+        coEvery { api.getCompanyDetails(99, any()) } coAnswers {
+            delay(300)
+            Response.success(TmdbCompanyDetailsResponse(id = 99, name = "Acme", logoPath = "/logo.png"))
+        }
+        api.stubDiscover { rail, _ ->
+            delay(if (rail.startsWith("movie")) 100 else 300)
+            discoverPage(rail)
+        }
+        val service = TmdbMetadataService(api, StandardTestDispatcher(testScheduler))
+
+        val visit = launch { service.browseCompany() }
+        advanceTimeBy(200)
+        visit.cancelAndJoin()
+        val reopened = service.browseCompany()
+
+        assertNotNull(reopened?.header?.logo)
+        assertEquals(COMPANY_RAILS, reopened?.rails?.map { it.items.single().name })
+        assertTrue(reopened?.rails.orEmpty().none { it.hasMore })
+    }
+
+    @Test
+    fun `cancelled entity rail page is not reported as an empty page`() = runTest {
+        val api = mockk<TmdbApi>()
+        api.stubDiscover { _, _ -> awaitCancellation() }
+        val service = TmdbMetadataService(api, StandardTestDispatcher(testScheduler))
+        var result: TmdbEntityRailPageResult? = null
+
+        val load = launch {
+            result = service.fetchEntityRailPage(
+                TmdbEntityKind.COMPANY, 99, TmdbEntityMediaType.MOVIE, TmdbEntityRailType.POPULAR, "en", page = 2
+            )
+        }
+        advanceTimeBy(100)
+        load.cancelAndJoin()
+
+        assertNull(result)
+    }
+
+    @Test
+    fun `entity browse shows the rails that loaded and reopening asks only for the failed ones`() = runTest {
+        val api = mockk<TmdbApi>()
+        coEvery { api.getCompanyDetails(99, any()) } throws IOException("offline")
+        var online = false
+        val requests = mutableListOf<String>()
+        api.stubDiscover { rail, _ ->
+            requests += rail
+            when {
+                rail == COMPANY_RAILS[0] && !online -> throw IOException("dropped")
+                rail == COMPANY_RAILS[2] -> Response.success(TmdbDiscoverResponse(results = emptyList()))
+                rail == COMPANY_RAILS[4] && !online -> Response.error(500, "".toResponseBody())
+                else -> discoverPage(rail)
+            }
+        }
+        val service = TmdbMetadataService(api, StandardTestDispatcher(testScheduler))
+
+        val data = service.browseCompany()
+
+        assertEquals("Fallback", data?.header?.name)
+        assertEquals(
+            listOf(COMPANY_RAILS[1], COMPANY_RAILS[3], COMPANY_RAILS[5]),
+            data?.rails?.map { it.items.single().name }
+        )
+
+        online = true
+        requests.clear()
+        val reopened = service.browseCompany()
+
+        assertEquals(COMPANY_RAILS - COMPANY_RAILS[2], reopened?.rails?.map { it.items.single().name })
+        assertEquals(listOf(COMPANY_RAILS[0], COMPANY_RAILS[4]), requests)
+    }
+
+    @Test
+    fun `entity browse with an empty rail is cached`() = runTest {
+        val api = mockk<TmdbApi>()
+        coEvery { api.getCompanyDetails(99, any()) } returns Response.success(TmdbCompanyDetailsResponse(id = 99, name = "Acme"))
+        var requests = 0
+        api.stubDiscover { rail, _ ->
+            requests++
+            if (rail == COMPANY_RAILS[1]) Response.success(TmdbDiscoverResponse(results = emptyList())) else discoverPage(rail)
+        }
+        val service = TmdbMetadataService(api, StandardTestDispatcher(testScheduler))
+
+        val first = service.browseCompany()
+        val reopened = service.browseCompany()
+
+        assertEquals(5, first?.rails?.size)
+        assertEquals(first, reopened)
+        assertEquals(6, requests)
+    }
+
+    @Test
+    fun `entity browse is null only when header and every rail are missing`() = runTest {
+        val api = mockk<TmdbApi>()
+        var workingRail: String? = null
+        coEvery { api.getCompanyDetails(99, any()) } throws IOException("offline")
+        api.stubDiscover { rail, _ ->
+            if (rail == workingRail) discoverPage(rail) else throw IOException("offline")
+        }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+
+        assertNull(TmdbMetadataService(api, dispatcher).browseCompany(fallbackName = null))
+
+        val nameOnly = TmdbMetadataService(api, dispatcher).browseCompany()
+        assertEquals("Fallback", nameOnly?.header?.name)
+        assertEquals(0, nameOnly?.rails?.size)
+
+        workingRail = COMPANY_RAILS.last()
+        val railOnly = TmdbMetadataService(api, dispatcher).browseCompany(fallbackName = null)
+        assertEquals("Unknown", railOnly?.header?.name)
+        assertEquals(1, railOnly?.rails?.size)
     }
 
     @Test
@@ -990,6 +1152,37 @@ class TmdbMetadataServiceTest {
         assertEquals("チェンソーマン シリーズ", collection.name)
         assertEquals("チェンソーマン総集篇 前篇", collection.items.single().name)
         coVerify(exactly = 0) { api.getCollectionDetails(10, any(), "en") }
+    }
+
+    private suspend fun TmdbMetadataService.browseCompany(fallbackName: String? = "Fallback") =
+        fetchEntityBrowse(TmdbEntityKind.COMPANY, 99, "movie", fallbackName, "en")
+
+    /** Answers every discover request; [answer] gets "<movie|tv> <sort order>" and the page. */
+    private fun TmdbApi.stubDiscover(answer: suspend (rail: String, page: Int) -> Response<TmdbDiscoverResponse>) {
+        coEvery {
+            discoverMovies(any(), any(), any(), any(), any(), any(), any())
+        } coAnswers { answer("movie ${arg<String>(3)}", arg(2)) }
+        coEvery {
+            discoverTv(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any())
+        } coAnswers { answer("tv ${arg<String>(3)}", arg(2)) }
+    }
+
+    private fun discoverPage(title: String, totalPages: Int = 1) = Response.success(
+        TmdbDiscoverResponse(
+            results = listOf(TmdbDiscoverResult(id = 1, title = title, posterPath = "/poster.jpg")),
+            totalPages = totalPages
+        )
+    )
+
+    private companion object {
+        val COMPANY_RAILS = listOf(
+            "movie popularity.desc",
+            "movie vote_average.desc",
+            "movie primary_release_date.desc",
+            "tv popularity.desc",
+            "tv vote_average.desc",
+            "tv first_air_date.desc"
+        )
     }
 
     private data class MovieDiscoverCall(

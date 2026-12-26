@@ -26,6 +26,7 @@ import com.nuvio.tv.domain.model.PosterShape
 import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -63,7 +64,7 @@ class TmdbMetadataService(
     private val personCache = ConcurrentHashMap<String, PersonDetail>()
     private val moreLikeThisCache = ConcurrentHashMap<String, List<MetaPreview>>()
     private val entityHeaderCache = ConcurrentHashMap<String, TmdbEntityHeader>()
-    private val entityRailCache = ConcurrentHashMap<String, List<MetaPreview>>()
+    private val entityRailCache = ConcurrentHashMap<String, TmdbEntityRailPageResult>()
     private val entityBrowseCache = ConcurrentHashMap<String, TmdbEntityBrowseData>()
 
     /** The original title from an enrichment that is already in memory; TMDB is not asked. */
@@ -899,39 +900,47 @@ class TmdbMetadataService(
         val cacheKey = "${entityKind.routeValue}:$entityId:$normalizedSourceType:$normalizedLanguage"
         entityBrowseCache[cacheKey]?.let { return@withContext it }
 
-        val header = fetchEntityHeader(
-            entityKind = entityKind,
-            entityId = entityId,
-            fallbackName = fallbackName,
-            language = normalizedLanguage
-        )
-
-        val rails = buildEntityMediaOrder(entityKind, normalizedSourceType)
-            .flatMap { mediaType ->
-                TmdbEntityRailType.values().mapNotNull { railType ->
-                    val pageResult = fetchEntityRailPage(
-                        entityKind = entityKind,
-                        entityId = entityId,
-                        mediaType = mediaType,
-                        railType = railType,
-                        language = normalizedLanguage,
-                        page = 1
-                    )
-                    val items = pageResult.items
-                    if (items.isEmpty()) {
-                        null
-                    } else {
-                        TmdbEntityRail(
-                            mediaType = mediaType,
-                            railType = railType,
-                            items = items,
-                            currentPage = 1,
-                            hasMore = pageResult.hasMore,
-                            isLoading = false
-                        )
+        val railFailed = AtomicBoolean()
+        val (header, rails) = coroutineScope {
+            val headerDeferred = async {
+                fetchEntityHeader(
+                    entityKind = entityKind,
+                    entityId = entityId,
+                    fallbackName = fallbackName,
+                    language = normalizedLanguage
+                )
+            }
+            val railsDeferred = buildEntityMediaOrder(entityKind, normalizedSourceType)
+                .flatMap { mediaType ->
+                    TmdbEntityRailType.values().map { railType ->
+                        async {
+                            val pageResult = fetchEntityRailPage(
+                                entityKind = entityKind,
+                                entityId = entityId,
+                                mediaType = mediaType,
+                                railType = railType,
+                                language = normalizedLanguage,
+                                page = 1
+                            )
+                            if (pageResult.failed) railFailed.set(true)
+                            val items = pageResult.items
+                            if (items.isEmpty()) {
+                                null
+                            } else {
+                                TmdbEntityRail(
+                                    mediaType = mediaType,
+                                    railType = railType,
+                                    items = items,
+                                    currentPage = 1,
+                                    hasMore = pageResult.hasMore,
+                                    isLoading = false
+                                )
+                            }
+                        }
                     }
                 }
-            }
+            headerDeferred.await() to railsDeferred.awaitAll().filterNotNull()
+        }
 
         if (header == null && rails.isEmpty()) return@withContext null
 
@@ -947,7 +956,8 @@ class TmdbMetadataService(
             ),
             rails = rails
         )
-        entityBrowseCache[cacheKey] = data
+        // Reopening then asks again for the rails that failed; the others come from entityRailCache.
+        if (!railFailed.get()) entityBrowseCache[cacheKey] = data
         data
     }
 
@@ -1000,6 +1010,8 @@ class TmdbMetadataService(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Failed to fetch ${entityKind.routeValue} header for $entityId: ${e.message}")
             null
@@ -1034,12 +1046,7 @@ class TmdbMetadataService(
         }
 
         val cacheKey = "${entityKind.routeValue}:$entityId:${mediaType.value}:${railType.value}:$language:page:$page"
-        entityRailCache[cacheKey]?.let { cached ->
-            return TmdbEntityRailPageResult(
-                items = cached,
-                hasMore = cached.isNotEmpty()
-            )
-        }
+        entityRailCache[cacheKey]?.let { return it }
 
         val today = LocalDate.now().toString()
         val voteCountFloor = if (railType == TmdbEntityRailType.TOP_RATED) TOP_RATED_VOTE_COUNT_FLOOR else null
@@ -1103,18 +1110,21 @@ class TmdbMetadataService(
 
             TmdbEntityRailPageResult(
                 items = mappedItems,
-                hasMore = page < totalPages && mappedItems.isNotEmpty()
+                hasMore = page < totalPages && mappedItems.isNotEmpty(),
+                failed = response == null
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(
                 TAG,
                 "Failed to fetch ${entityKind.routeValue} rail ${railType.value}/${mediaType.value} for $entityId: ${e.message}"
             )
-            TmdbEntityRailPageResult(items = emptyList(), hasMore = false)
+            TmdbEntityRailPageResult(items = emptyList(), hasMore = false, failed = true)
         }
 
-        if (result.items.isNotEmpty()) {
-            entityRailCache[cacheKey] = result.items
+        if (!result.failed) {
+            entityRailCache[cacheKey] = result
         }
         return result
     }
@@ -1736,7 +1746,8 @@ data class TmdbEntityBrowseData(
 
 data class TmdbEntityRailPageResult(
     val items: List<MetaPreview>,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val failed: Boolean = false
 )
 
 private fun TmdbEpisode.toEnrichment(seasonPoster: String?): TmdbEpisodeEnrichment {
