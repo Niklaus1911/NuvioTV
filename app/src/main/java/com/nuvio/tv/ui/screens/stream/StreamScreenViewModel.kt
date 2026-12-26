@@ -262,30 +262,14 @@ class StreamScreenViewModel @Inject constructor(
                     ensureActive()
                     val badgedByKey = badgedChunk.associateBy { it.badgeMergeKey() }
                     updateUiStateIfChanged { state ->
-                        val updatedAddonStreams = state.addonStreams.map { group ->
+                        state.withAddonStreams(state.addonStreams.map { group ->
                             group.copy(
                                 streams = group.streams.map { stream ->
-                                    badgedByKey[stream.badgeMergeKey()] ?: stream
+                                    // Only the badges: the link may have been prepared since the job read it.
+                                    badgedByKey[stream.badgeMergeKey()]?.let { stream.copy(badges = it.badges) } ?: stream
                                 }
                             )
-                        }
-                        val updatedAllStreams = updatedAddonStreams.flattenInSearchOrder()
-                        val currentFilter = state.selectedAddonFilter
-                        val fullFiltered = groupStreamsByProvider(if (currentFilter == null) {
-                            updatedAllStreams
-                        } else {
-                            updatedAllStreams.filter { it.addonGroupName == currentFilter }
                         })
-                        streamFilterFullList = fullFiltered
-                        val pageEnd = state.filteredStreams.size
-                            .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
-                            .coerceAtMost(fullFiltered.size)
-                        state.copy(
-                            addonStreams = updatedAddonStreams,
-                            allStreams = updatedAllStreams,
-                            filteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered
-                                else fullFiltered.subList(0, pageEnd)
-                        )
                     }
                 }
                 // Mark processed addons as done
@@ -295,6 +279,26 @@ class StreamScreenViewModel @Inject constructor(
                 pending = currentAddons.filter { it.addonName !in badgedAddonNames }
             }
         }
+    }
+
+    private fun StreamScreenUiState.withAddonStreams(groups: List<AddonStreams>): StreamScreenUiState {
+        val updatedAllStreams = groups.flattenInSearchOrder()
+        val currentFilter = selectedAddonFilter
+        val fullFiltered = groupStreamsByProvider(if (currentFilter == null) {
+            updatedAllStreams
+        } else {
+            updatedAllStreams.filter { it.addonGroupName == currentFilter }
+        })
+        streamFilterFullList = fullFiltered
+        val pageEnd = filteredStreams.size
+            .coerceAtLeast(STREAM_FILTER_PAGE_SIZE.coerceAtMost(fullFiltered.size))
+            .coerceAtMost(fullFiltered.size)
+        return copy(
+            addonStreams = groups,
+            allStreams = updatedAllStreams,
+            filteredStreams = if (pageEnd >= fullFiltered.size) fullFiltered
+                else fullFiltered.subList(0, pageEnd)
+        )
     }
 
     init {
@@ -397,6 +401,9 @@ class StreamScreenViewModel @Inject constructor(
                 // this screen's collector before every source finished.
                 if (!streamLoadCompleted && streamLoadJob == null) {
                     loadStreams()
+                } else {
+                    // Choosing a source also stopped the badge job: badge the rows it had not reached.
+                    scheduleStreamBadgePresentation(_uiState.value.addonStreams)
                 }
             }
         }
@@ -612,26 +619,8 @@ class StreamScreenViewModel @Inject constructor(
 
                 // Preserve badges already computed by prior badge jobs so they
                 // don't vanish when repository emits fresh (badge-less) streams.
-                val existingBadgedStreams = _uiState.value.allStreams
-                    .filter { it.badges.isNotEmpty() }
-                    .associateBy { it.badgeMergeKey() }
-
-                val mergedAddonStreams = if (existingBadgedStreams.isEmpty()) {
-                    orderedAddonStreams
-                } else {
-                    orderedAddonStreams.map { group ->
-                        group.copy(
-                            streams = group.streams.map { stream ->
-                                val existing = existingBadgedStreams[stream.badgeMergeKey()]
-                                if (existing != null && stream.badges.isEmpty()) {
-                                    stream.copy(badges = existing.badges)
-                                } else {
-                                    stream
-                                }
-                            }
-                        )
-                    }
-                }
+                val shownStreams = _uiState.value.allStreams
+                val mergedAddonStreams = orderedAddonStreams.withBadgesFrom(shownStreams)
 
                 val allStreams = mergedAddonStreams.flattenInSearchOrder()
                 // Results-page only: no extra search, delay, or request from details.
@@ -735,7 +724,9 @@ class StreamScreenViewModel @Inject constructor(
                     fullFiltered
                 }
 
+                var replacedStreams = shownStreams
                 updateUiStateIfChanged {
+                    replacedStreams = it.allStreams
                     it.copy(
                         isLoading = false,
                         addonStreams = mergedAddonStreams,
@@ -763,6 +754,10 @@ class StreamScreenViewModel @Inject constructor(
                             false
                         }
                     )
+                }
+                // The badge job published while this answer was being merged: keep those badges too.
+                if (replacedStreams !== shownStreams) {
+                    updateUiStateIfChanged { it.withAddonStreams(it.addonStreams.withBadgesFrom(replacedStreams)) }
                 }
                 scheduleStreamBadgePresentation(mergedAddonStreams)
             }
@@ -2495,6 +2490,23 @@ class StreamScreenViewModel @Inject constructor(
         }
     }
 
+}
+
+private fun List<AddonStreams>.withBadgesFrom(streams: List<Stream>): List<AddonStreams> {
+    val badgedStreams = streams.filter { it.badges.isNotEmpty() }.associateBy { it.badgeMergeKey() }
+    if (badgedStreams.isEmpty()) return this
+    return map { group ->
+        group.copy(
+            streams = group.streams.map { stream ->
+                val existing = badgedStreams[stream.badgeMergeKey()]
+                if (existing != null && stream.badges.isEmpty()) {
+                    stream.copy(badges = existing.badges)
+                } else {
+                    stream
+                }
+            }
+        )
+    }
 }
 
 private fun Stream.badgeMergeKey(): String {
