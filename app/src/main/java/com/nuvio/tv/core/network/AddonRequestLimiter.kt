@@ -3,6 +3,8 @@ package com.nuvio.tv.core.network
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -35,6 +37,7 @@ internal class AddonRequestLimiter {
 
     private val waiting = mutableListOf<Request>()
     private val running = mutableListOf<Request>()
+    private val downloading = MutableStateFlow(false)
 
     suspend fun <T> withPermit(
         addonBaseUrl: String,
@@ -44,12 +47,17 @@ internal class AddonRequestLimiter {
         // By host, because OkHttp shares its five connections per host with metadata and streams.
         val request = Request(addonBaseUrl.toHttpUrlOrNull()?.host ?: addonBaseUrl, response)
         startNext { waiting += request }
+        response.started.invokeOnCompletion { startNext {} }
         try {
             request.permit.await()
             return withContext(response) {
                 val stallTimer = launch {
-                    delay(STALLED_AFTER_MS)
-                    startNext { request.timedOut = true }
+                    // A running download can delay the other answers, so only the time without one counts.
+                    downloading.collectLatest { busy ->
+                        if (busy) return@collectLatest
+                        delay(STALLED_AFTER_MS)
+                        startNext { request.timedOut = true }
+                    }
                 }
                 block().also { stallTimer.cancel() }
             }
@@ -72,13 +80,14 @@ internal class AddonRequestLimiter {
                 running.add(next)
                 started.add(next)
             }
+            downloading.value = running.any { it.response.started.isCompleted }
         }
         started.forEach { it.permit.complete(Unit) }
     }
 
     private companion object {
         const val MAX_CONCURRENT = 3
-        const val MAX_WITH_STALLED = 9
+        const val MAX_WITH_STALLED = 24
         const val STALLED_AFTER_MS = 2_000L
     }
 }

@@ -147,7 +147,8 @@ class CatalogRepositoryImpl(
             return
         }
         val response = AddonResponse()
-        val deferred = prefetchScope.async {
+        // Undispatched, so prefetches queue in the order Home asks for the rows.
+        val deferred = prefetchScope.async(start = CoroutineStart.UNDISPATCHED) {
             if (activeProfileIdFlow != null && activeProfileIdFlow.value != targetProfileId) {
                 throw CancellationException("Active profile changed before catalog prefetch")
             }
