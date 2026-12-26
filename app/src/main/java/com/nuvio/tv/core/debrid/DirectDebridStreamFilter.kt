@@ -17,12 +17,10 @@ import com.nuvio.tv.domain.model.DebridStreamSortKey
 import com.nuvio.tv.domain.model.DebridStreamSortMode
 import com.nuvio.tv.domain.model.DebridStreamVisualTag
 import com.nuvio.tv.domain.model.Stream
-import java.util.concurrent.ConcurrentHashMap
 
 object DirectDebridStreamFilter {
     const val FALLBACK_SOURCE_NAME = "Direct Debrid"
 
-    private val tokenRegexCache = ConcurrentHashMap<String, Regex>()
     private val dolbyVisionRegex = Regex("(^|[^a-z0-9])(dv|dovi|dolby[ ._-]?vision)([^a-z0-9]|$)")
     private val hdrRegex = Regex("(^|[^a-z0-9])(hdr|hdr10|hdr10plus|hdr10\\+|hlg)([^a-z0-9]|$)")
     private val releaseGroupRegex = Regex("-([a-z0-9][a-z0-9._]{1,24})($|\\.)", RegexOption.IGNORE_CASE)
@@ -30,13 +28,13 @@ object DirectDebridStreamFilter {
     private val nonAlphanumericOrPlusRegex = Regex("[^a-z0-9+]")
     private val nonAlphanumericRunRegex = Regex("[^a-z0-9]+")
     private val resolutionTokens = listOf(
-        resolutionRegex("2160p?", "4k", "uhd") to DebridStreamResolution.P2160,
-        resolutionRegex("1440p?", "2k") to DebridStreamResolution.P1440,
-        resolutionRegex("1080p?", "fhd") to DebridStreamResolution.P1080,
-        resolutionRegex("720p?", "hd") to DebridStreamResolution.P720,
-        resolutionRegex("576p?") to DebridStreamResolution.P576,
-        resolutionRegex("480p?", "sd") to DebridStreamResolution.P480,
-        resolutionRegex("360p?") to DebridStreamResolution.P360
+        listOf("2160p", "2160", "4k", "uhd") to DebridStreamResolution.P2160,
+        listOf("1440p", "1440", "2k") to DebridStreamResolution.P1440,
+        listOf("1080p", "1080", "fhd") to DebridStreamResolution.P1080,
+        listOf("720p", "720", "hd") to DebridStreamResolution.P720,
+        listOf("576p", "576") to DebridStreamResolution.P576,
+        listOf("480p", "480", "sd") to DebridStreamResolution.P480,
+        listOf("360p", "360") to DebridStreamResolution.P360
     )
 
     // Words release names use for each language besides its code. Short words that are common in
@@ -57,8 +55,8 @@ object DirectDebridStreamFilter {
         DebridStreamLanguage.ZH to listOf("chinese"),
         DebridStreamLanguage.HE to listOf("heb", "hebrew")
     )
-    private val languageRegexes = DebridStreamLanguage.entries.map { language ->
-        language to languageRegex(listOf(language.code) + languageAliases[language].orEmpty())
+    private val languageTokens = DebridStreamLanguage.entries.map { language ->
+        language to listOf(language.code) + languageAliases[language].orEmpty()
     }
 
     fun filterInstant(streams: List<Stream>, settings: DebridSettings? = null): List<Stream> {
@@ -256,7 +254,7 @@ object DirectDebridStreamFilter {
         val encode = streamEncode(parsed?.codec, searchText)
         val languages = parsed?.languages.orEmpty().mapNotNull { languageFor(it) }.ifEmpty {
             val languageText = languageSearchText(stream)
-            languageRegexes.filter { (_, regex) -> regex.containsMatchIn(languageText) }.map { it.first }
+            languageTokens.filter { (_, tokens) -> tokens.any { languageText.hasToken(it) } }.map { it.first }
         }
         val releaseGroup = parsed?.group?.takeIf { it.isNotBlank() } ?: releaseGroupFromText(searchText)
         return StreamFacts(
@@ -285,7 +283,7 @@ object DirectDebridStreamFilter {
 
     private fun resolutionValue(value: String?): DebridStreamResolution? {
         val normalized = value?.lowercase().orEmpty()
-        return resolutionTokens.firstOrNull { (regex, _) -> regex.containsMatchIn(normalized) }?.second
+        return resolutionTokens.firstOrNull { (tokens, _) -> tokens.any { normalized.hasToken(it) } }?.second
     }
 
     private fun streamQuality(parsedQuality: String?, searchText: String): DebridStreamQuality {
@@ -396,19 +394,21 @@ object DirectDebridStreamFilter {
         return values.minOfOrNull { rank(it, preferred) } ?: Int.MAX_VALUE
     }
 
-    private fun resolutionRegex(vararg tokens: String): Regex =
-        Regex("(^|[^a-z0-9])(${tokens.joinToString("|")})([^a-z0-9]|\$)")
-
-    private fun languageRegex(tokens: List<String>): Regex =
-        Regex("(^|[^a-z0-9])(${tokens.joinToString("|") { Regex.escape(it) }})([^a-z0-9]|\$)")
-
-    /** The receiver must already be lowercase: every caller builds its text with lowercase(). */
+    /**
+     * True when [token] appears with no a-z or 0-9 directly before or after it. Both strings must
+     * already be lowercase. A plain scan because this runs dozens of times per stream.
+     */
     private fun String.hasToken(token: String): Boolean {
-        val regex = tokenRegexCache.getOrPut(token) {
-            Regex("(^|[^a-z0-9])${Regex.escape(token.lowercase())}([^a-z0-9]|\$)")
+        var start = indexOf(token)
+        while (start >= 0) {
+            val end = start + token.length
+            if ((start == 0 || !this[start - 1].isTokenChar()) && (end == length || !this[end].isTokenChar())) return true
+            start = indexOf(token, start + 1)
         }
-        return regex.containsMatchIn(this)
+        return false
     }
+
+    private fun Char.isTokenChar(): Boolean = this in 'a'..'z' || this in '0'..'9'
 
     private fun String.isDolbyVisionToken(): Boolean {
         val normalized = lowercase().replace(nonAlphanumericRegex, "")
