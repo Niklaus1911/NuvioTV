@@ -6,6 +6,7 @@ import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.model.StreamDebridCacheStatus
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Semaphore
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,7 +32,11 @@ class LocalDebridAvailabilityService @Inject constructor(
         }
     }
 
-    suspend fun annotateCachedAvailability(groups: List<AddonStreams>): List<AddonStreams> {
+    /** [aliasLookUpSlots] limits the extra TorBox look-ups, one per hash, that follow an alias match. */
+    suspend fun annotateCachedAvailability(
+        groups: List<AddonStreams>,
+        aliasLookUpSlots: Semaphore
+    ): List<AddonStreams> {
         val account = cacheCheckAccount() ?: return groups
         val hashes = groups.flatMap { group ->
             group.streams.mapNotNull { stream ->
@@ -41,7 +46,7 @@ class LocalDebridAvailabilityService @Inject constructor(
         }.distinct()
         if (hashes.isEmpty()) return groups
 
-        val cached = localDebridService.checkCached(account = account, hashes = hashes)
+        val cached = localDebridService.checkCached(account, hashes, aliasLookUpSlots)
             ?: return groups.updateAvailabilityStatus { stream ->
                 val hash = stream.localAvailabilityHash()
                 if (hash == null) {

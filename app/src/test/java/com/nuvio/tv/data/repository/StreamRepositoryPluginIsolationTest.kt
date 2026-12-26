@@ -3,7 +3,9 @@ package com.nuvio.tv.data.repository
 import android.content.Context
 import com.nuvio.tv.core.debrid.DebridStreamPresentation
 import com.nuvio.tv.core.debrid.LocalDebridAvailabilityService
+import com.nuvio.tv.core.debrid.LocalDebridService
 import com.nuvio.tv.core.network.NetworkResult
+import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.core.plugin.PluginManager
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.core.streams.*
@@ -18,9 +20,15 @@ import com.nuvio.tv.core.usenet.NewznabProtocol
 import com.nuvio.tv.core.usenet.UsenetRelease
 import com.nuvio.tv.data.mediaserver.ServerStreamSource
 import com.nuvio.tv.data.local.DebridSettingsDataStore
+import com.nuvio.tv.data.local.StreamAutoPlayMode
+import com.nuvio.tv.data.local.StreamAutoPlaySource
 import com.nuvio.tv.data.remote.api.AddonApi
+import com.nuvio.tv.data.remote.api.TorboxApi
 import com.nuvio.tv.data.remote.dto.StreamDto
 import com.nuvio.tv.data.remote.dto.StreamResponseDto
+import com.nuvio.tv.data.remote.dto.TorboxCachedItemDto
+import com.nuvio.tv.data.remote.dto.TorboxCheckCachedRequestDto
+import com.nuvio.tv.data.remote.dto.TorboxEnvelopeDto
 import com.nuvio.tv.domain.model.Addon
 import com.nuvio.tv.domain.model.AddonResource
 import com.nuvio.tv.domain.model.AddonStreams
@@ -31,12 +39,15 @@ import com.nuvio.tv.domain.model.PluginRepository
 import com.nuvio.tv.domain.model.RepositoryType
 import com.nuvio.tv.domain.model.ScraperInfo
 import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.repository.AddonRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +55,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -51,6 +64,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Response
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class StreamRepositoryPluginIsolationTest {
     @Test
@@ -373,11 +390,295 @@ class StreamRepositoryPluginIsolationTest {
         assertTrue(groups.single { it.addonName == "Fast Addon" }.streams.all { it.pluginSourceName == null })
     }
 
+    @Test
+    fun `debrid checks share four slots and results keep their arrival order`() = runBlocking {
+        val names = (1..6).map { "P$it" }
+        val harness = pluginHarness(names.map { it to listOf(torrent(it)) })
+        val running = AtomicInteger()
+        val peak = AtomicInteger()
+        val fourRunning = CompletableDeferred<Unit>()
+        val finished = MutableStateFlow(emptySet<String>())
+        coEvery { harness.availability.annotateCachedAvailability(any(), any()) } coAnswers {
+            val name = firstArg<List<AddonStreams>>().single().addonName
+            val now = running.incrementAndGet()
+            peak.updateAndGet { maxOf(it, now) }
+            if (now == 4) fourRunning.complete(Unit)
+            fourRunning.await()
+            // The first check ends last. The others leave time for a fifth one to start.
+            if (name == "P1") finished.first { it.size == 5 } else delay(50)
+            running.decrementAndGet()
+            finished.update { it + name }
+            firstArg()
+        }
+
+        val results = withTimeout(5_000) { harness.search().toList() }
+
+        assertEquals(4, peak.get())
+        assertEquals(names, harness.presented.map { it.addonName })
+        assertEquals(names, (results.last() as NetworkResult.Success).data.map { it.addonName })
+    }
+
+    @Test
+    fun `answers with the same group name merge in arrival order`() = runBlocking {
+        val harness = pluginHarness(
+            listOf("First" to listOf(torrent("Shared"), torrent("A")), "Second" to listOf(torrent("Shared"), torrent("B"))),
+            groupByRepository = true
+        )
+        harness.delayCheck { group -> group.streams.first().pluginSourceName == "First" }
+
+        val results = withTimeout(5_000) { harness.search().toList() }
+
+        val streams = (results.last() as NetworkResult.Success).data.single().streams
+        assertEquals(
+            listOf("Second" to "Shared", "First" to "A", "Second" to "B"),
+            streams.map { it.pluginSourceName to it.title }
+        )
+    }
+
+    @Test
+    fun `instant regex autoplay waits for a torrent that arrived first`() = runBlocking {
+        val harness = pluginHarness(listOf(
+            "Torrents" to listOf(torrent("Movie 2160p")),
+            "Direct" to listOf(LocalScraperResult(title = "Movie 720p", url = "https://stream.example/video.m3u8"))
+        ))
+        harness.delayCheck { it.addonName == "Torrents" }
+
+        // The stream screen gives up on instant autoplay when the first result has no match.
+        val first = withTimeout(5_000) { harness.search().first { it is NetworkResult.Success } }
+
+        val picked = StreamAutoPlaySelector.selectAutoPlayStream(
+            streams = (first as NetworkResult.Success).data.flatMap { it.streams },
+            mode = StreamAutoPlayMode.REGEX_MATCH,
+            regexPattern = "2160p",
+            source = StreamAutoPlaySource.ALL_SOURCES,
+            installedAddonNames = emptySet(),
+            selectedAddons = emptySet(),
+            selectedPlugins = emptySet()
+        )
+        assertEquals("Movie 2160p", picked?.title)
+    }
+
+    @Test
+    fun `torrents are shown unchecked and in order without a debrid service`() = runBlocking {
+        val settings = mockk<DebridSettingsDataStore> { every { settings } returns flowOf(DebridSettings()) }
+        val names = listOf("P1", "P2", "P3")
+        val harness = pluginHarness(
+            names.map { it to listOf(torrent(it)) },
+            availability = LocalDebridAvailabilityService(settings, LocalDebridService(mockk(), mockk()))
+        )
+
+        withTimeout(5_000) { harness.search().toList() }
+
+        assertEquals(names, harness.presented.map { it.addonName })
+        assertTrue(harness.presented.all { group -> group.streams.all { it.debridCacheStatus == null } })
+    }
+
+    @Test
+    fun `pausing plugins keeps a plugin result whose debrid check is running`() = runBlocking {
+        val scraper = compatibleScraper()
+        val harness = newHarness(listOf(scraper), addons = emptyList())
+        coEvery { harness.tmdbService.ensureTmdbId("tt1341338", "movie") } returns "123"
+        val searchPaused = CompletableDeferred<Unit>()
+        every {
+            harness.pluginManager.executeScrapersStreaming("123", "movie", null, null, null, false)
+        } returns flow {
+            emit(scraper to listOf(LocalScraperResult(title = "Torrent", url = "", infoHash = "a".repeat(40))))
+            try {
+                awaitCancellation()
+            } finally {
+                searchPaused.complete(Unit)
+            }
+        }
+        coEvery { harness.availability.annotateCachedAvailability(any(), any()) } coAnswers {
+            harness.repository.setLocalPluginSearchPaused(true)
+            searchPaused.await()
+            firstArg()
+        }
+
+        val result = withTimeout(5_000) { harness.search().first { it is NetworkResult.Success } }
+
+        assertEquals(listOf("Plugin"), (result as NetworkResult.Success).data.map { it.addonName })
+    }
+
+    @Test
+    fun `a debrid check that throws ends the search after the results before it`() = runBlocking {
+        val harness = pluginHarness(listOf("P1", "P2", "P3").map { it to listOf(torrent(it)) })
+        harness.delayCheck { it.addonName == "P1" }
+        coEvery {
+            harness.availability.annotateCachedAvailability(match { it.single().addonName == "P2" }, any())
+        } throws IllegalStateException("boom")
+
+        val results = withTimeout(5_000) { harness.search().toList() }
+
+        assertEquals(listOf("P1"), harness.presented.map { it.addonName })
+        assertEquals(listOf("P1"), (results.last() as NetworkResult.Success).data.map { it.addonName })
+    }
+
+    @Test
+    fun `replacing a search cancels its running debrid checks`() = runBlocking {
+        val names = listOf("P1", "P2")
+        val harness = pluginHarness(names.map { it to listOf(torrent(it)) })
+        val running = MutableStateFlow(0)
+        coEvery { harness.availability.annotateCachedAvailability(any(), any()) } coAnswers {
+            running.update { it + 1 }
+            try {
+                awaitCancellation()
+            } finally {
+                running.update { it - 1 }
+            }
+        }
+
+        withTimeout(5_000) {
+            val first = launch { harness.search().collect {} }
+            running.first { it == 2 }
+            coEvery { harness.availability.annotateCachedAvailability(any(), any()) } coAnswers { firstArg() }
+            val last = harness.search(forceRefresh = true).toList().last() as NetworkResult.Success
+            assertEquals(names, last.data.map { it.addonName })
+            running.first { it == 0 }
+            first.join()
+        }
+    }
+
+    @Test
+    fun `alias look-ups of a later answer wait until the earlier answer is done`() = runBlocking {
+        val names = listOf("P1", "P2", "P3")
+        val batches = MutableStateFlow(0)
+        val lookUps = CopyOnWriteArrayList<String>()
+        val running = AtomicInteger()
+        val peaks = ConcurrentHashMap<String, Int>()
+        val harness = pluginHarness(names.map { it to aliased(it, 6) }, availability = aliasTorbox(names,
+            onBatch = { batches.update { it + 1 } },
+            onLookUp = { name ->
+                lookUps += name
+                peaks.merge(name, running.incrementAndGet()) { a, b -> maxOf(a, b) }
+                // The other sources have their batch answer, so they are ready for their look-ups.
+                batches.first { it == names.size }
+                delay(50)
+                running.decrementAndGet()
+                lookUps += name
+            }
+        ))
+
+        withTimeout(5_000) { harness.search().toList() }
+
+        assertEquals(names.flatMap { name -> List(12) { name } }, lookUps)
+        // From the second source on, one of the five connections stays free to resolve a picked stream.
+        assertEquals(mapOf("P1" to 5, "P2" to 4, "P3" to 4), peaks)
+        assertEquals(names, harness.presented.map { it.addonName })
+        assertTrue(harness.presented.all { group ->
+            group.streams.all { it.debridCacheStatus?.state == StreamDebridCacheState.CACHED }
+        })
+    }
+
+    @Test
+    fun `alias look-ups go on after those of the earlier answer failed`() = runBlocking {
+        val names = listOf("P1", "P2")
+        val harness = pluginHarness(names.map { it to aliased(it) }, availability = aliasTorbox(names,
+            onLookUp = { name -> if (name == "P1") throw IOException("boom") }
+        ))
+
+        withTimeout(5_000) { harness.search().toList() }
+
+        assertEquals(
+            listOf("P1" to StreamDebridCacheState.NOT_CACHED, "P2" to StreamDebridCacheState.CACHED),
+            harness.presented.map { it.addonName to it.streams.map { s -> s.debridCacheStatus?.state }.distinct().single() }
+        )
+    }
+
+    @Test
+    fun `replacing a search cancels alias look-ups that run or wait`() = runBlocking {
+        val names = listOf("P1", "P2")
+        val batches = MutableStateFlow(0)
+        val running = MutableStateFlow(0)
+        val hang = MutableStateFlow(true)
+        val lookUps = CopyOnWriteArrayList<String>()
+        val harness = pluginHarness(names.map { it to aliased(it) }, availability = aliasTorbox(names,
+            onBatch = { batches.update { it + 1 } },
+            onLookUp = { name ->
+                lookUps += name
+                running.update { it + 1 }
+                try {
+                    if (hang.value) awaitCancellation()
+                } finally {
+                    running.update { it - 1 }
+                }
+            }
+        ))
+
+        withTimeout(5_000) {
+            val first = launch { harness.search().collect {} }
+            running.first { it == 2 }
+            batches.first { it == 2 }
+            hang.value = false
+            val last = harness.search(forceRefresh = true).toList().last() as NetworkResult.Success
+            assertEquals(names, last.data.map { it.addonName })
+            running.first { it == 0 }
+            first.join()
+        }
+        assertEquals(listOf("P1", "P1", "P1", "P1", "P2", "P2"), lookUps)
+    }
+
+    private fun aliased(name: String, count: Int = 2) = List(count) { torrent("$name $it") }
+
+    /** Answers every batch with a hash nobody asked for, so each torrent is looked up on its own. */
+    private fun aliasTorbox(
+        names: List<String>,
+        onBatch: suspend () -> Unit = {},
+        onLookUp: suspend (String) -> Unit
+    ): LocalDebridAvailabilityService {
+        val sources = names.flatMap { name -> aliased(name, 6).map { it.infoHash to name } }.toMap()
+        val settings = mockk<DebridSettingsDataStore> {
+            every { settings } returns flowOf(DebridSettings(enabled = true, torboxApiKey = "key"))
+        }
+        val torbox = mockk<TorboxApi>()
+        coEvery { torbox.checkCached(any(), any(), any()) } coAnswers {
+            val hashes = thirdArg<TorboxCheckCachedRequestDto>().hashes
+            if (hashes.size > 1) onBatch() else onLookUp(sources.getValue(hashes.single()))
+            Response.success(TorboxEnvelopeDto(success = true, data = mapOf("f".repeat(40) to TorboxCachedItemDto())))
+        }
+        return LocalDebridAvailabilityService(settings, LocalDebridService(torbox, mockk()))
+    }
+
+    private fun Harness.search(forceRefresh: Boolean = false) = repository.getStreamsFromAllAddons(
+        type = "movie", videoId = "tt1341338", season = null, episode = null, forceRefresh = forceRefresh
+    )
+
+    /** Makes the matching check outlast every other one. */
+    private fun Harness.delayCheck(matches: (AddonStreams) -> Boolean) {
+        coEvery { availability.annotateCachedAvailability(match { matches(it.single()) }, any()) } coAnswers {
+            delay(150)
+            firstArg()
+        }
+    }
+
+    private fun torrent(title: String) =
+        LocalScraperResult(title = title, url = "", infoHash = "%040x".format(title.hashCode()))
+
+    /** One plugin per entry: unlike addons, their results arrive in a fixed order. */
+    private fun pluginHarness(
+        results: List<Pair<String, List<LocalScraperResult>>>,
+        groupByRepository: Boolean = false,
+        availability: LocalDebridAvailabilityService? = null
+    ): Harness {
+        val scrapers = results.map { (name, _) -> compatibleScraper().copy(id = name, name = name) }
+        val harness = newHarness(scrapers, addons = emptyList(), debridAvailability = availability)
+        every { harness.pluginManager.groupStreamsByRepository } returns flowOf(groupByRepository)
+        every { harness.pluginManager.repositories } returns flowOf(
+            listOf(PluginRepository(id = "repo", name = "Repository", url = "https://repo.example"))
+        )
+        coEvery { harness.tmdbService.ensureTmdbId("tt1341338", "movie") } returns "123"
+        every {
+            harness.pluginManager.executeScrapersStreaming("123", "movie", null, null, null, false)
+        } returns flowOf(*scrapers.zip(results) { scraper, (_, streams) -> scraper to streams }.toTypedArray())
+        return harness
+    }
+
     private fun newHarness(enabledScrapers: List<ScraperInfo>,
         sources: MutableStateFlow<UsenetSourceConfiguration> = MutableStateFlow(UsenetSourceConfiguration()),
         usenetResults: Flow<BuiltInUsenetResult> = emptyFlow(),
         addons: List<Addon> = listOf(compatibleAddon()),
-        serverSources: List<ServerStreamSource> = emptyList()
+        serverSources: List<ServerStreamSource> = emptyList(),
+        debridAvailability: LocalDebridAvailabilityService? = null
     ): Harness {
         val addon = compatibleAddon()
         val api = mockk<AddonApi>()
@@ -409,15 +710,17 @@ class StreamRepositoryPluginIsolationTest {
         val debridSettingsDataStore = mockk<DebridSettingsDataStore>()
         every { debridSettingsDataStore.settings } returns flowOf(DebridSettings())
         val presentation = mockk<DebridStreamPresentation>()
+        val presented = CopyOnWriteArrayList<AddonStreams>()
         every { presentation.apply(any(), any<DebridSettings>(), any(), any()) } answers {
-            firstArg<List<AddonStreams>>()
+            firstArg<List<AddonStreams>>().also { presented += it }
         }
-        val availability = mockk<LocalDebridAvailabilityService>()
-        coEvery { availability.markChecking(any()) } coAnswers {
-            firstArg<List<AddonStreams>>()
-        }
-        coEvery { availability.annotateCachedAvailability(any()) } coAnswers {
-            firstArg<List<AddonStreams>>()
+        val availability = debridAvailability ?: mockk<LocalDebridAvailabilityService>().also { mock ->
+            coEvery { mock.markChecking(any()) } coAnswers {
+                firstArg<List<AddonStreams>>()
+            }
+            coEvery { mock.annotateCachedAvailability(any(), any()) } coAnswers {
+                firstArg<List<AddonStreams>>()
+            }
         }
 
         return Harness(
@@ -446,7 +749,9 @@ class StreamRepositoryPluginIsolationTest {
             api = api,
             tmdbService = tmdbService,
             addonRepository = addonRepository,
-            pluginManager = pluginManager
+            pluginManager = pluginManager,
+            availability = availability,
+            presented = presented
         )
     }
 
@@ -493,6 +798,9 @@ class StreamRepositoryPluginIsolationTest {
         val api: AddonApi,
         val tmdbService: TmdbService,
         val addonRepository: AddonRepository,
-        val pluginManager: PluginManager
+        val pluginManager: PluginManager,
+        val availability: LocalDebridAvailabilityService,
+        /** Every group handed to the presentation step, in the order the search handled them. */
+        val presented: List<AddonStreams>
     )
 }
