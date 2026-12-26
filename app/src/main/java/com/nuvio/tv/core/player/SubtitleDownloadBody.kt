@@ -28,7 +28,7 @@ internal object SubtitleDownloadBody {
     private val emptyZipHeader = "504b0506".decodeHex()
     private val unsupportedArchiveHeaders = listOf("526172211a07".decodeHex(), "377abcaf271c".decodeHex())
     private val textExtensions = setOf("srt", "vtt", "webvtt", "ass", "ssa", "ttml", "dfxp")
-    private const val MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
+    const val MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
     private const val MAX_ARCHIVE_ENTRIES = 256
 
     fun decode(

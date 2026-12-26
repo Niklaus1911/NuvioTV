@@ -2421,6 +2421,7 @@ class StreamScreenViewModel @Inject constructor(
                 subtitleFileCache.cacheSubtitles(
                     inputs,
                     episode?.let { com.nuvio.tv.core.player.SubtitleEpisode(season = season, episode = it) },
+                    preferredLanguages,
                 )
             }
         } catch (cancellation: CancellationException) {
