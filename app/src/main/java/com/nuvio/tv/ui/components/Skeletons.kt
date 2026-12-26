@@ -47,6 +47,7 @@ fun StreamsSkeletonList(
     showAddonLogo: Boolean = true,
     itemCount: Int = 6
 ) {
+    val shimmer = rememberSkeletonShimmer()
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -55,7 +56,7 @@ fun StreamsSkeletonList(
         contentPadding = PaddingValues(vertical = NuvioTheme.spacing.sm)
     ) {
         items(itemCount) {
-            StreamCardSkeleton(showAddonLogo = showAddonLogo, shimmerBrush = rememberShimmerBrush())
+            StreamCardSkeleton(showAddonLogo = showAddonLogo, shimmer = shimmer)
         }
     }
 }
@@ -64,7 +65,7 @@ fun StreamsSkeletonList(
 fun StreamCardSkeleton(
     modifier: Modifier = Modifier,
     showAddonLogo: Boolean = true,
-    shimmerBrush: Brush = rememberShimmerBrush()
+    shimmer: SkeletonShimmer = rememberSkeletonShimmer()
 ) {
     Box(
         modifier = modifier
@@ -82,11 +83,11 @@ fun StreamCardSkeleton(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
             ) {
-                SkeletonBar(width = 180.dp, height = NuvioTheme.spacing.lg, brush = shimmerBrush, cornerRadius = 10.dp)
-                SkeletonBar(width = 140.dp, height = NuvioTheme.spacing.md, brush = shimmerBrush, cornerRadius = 10.dp)
+                ShimmerBar(width = 180.dp, height = NuvioTheme.spacing.lg, shimmer = shimmer, cornerRadius = 10.dp)
+                ShimmerBar(width = 140.dp, height = NuvioTheme.spacing.md, shimmer = shimmer, cornerRadius = 10.dp)
                 Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
-                    SkeletonBar(width = 64.dp, height = NuvioTheme.spacing.lg, brush = shimmerBrush, cornerRadius = 10.dp)
-                    SkeletonBar(width = 52.dp, height = NuvioTheme.spacing.lg, brush = shimmerBrush, cornerRadius = 10.dp)
+                    ShimmerBar(width = 64.dp, height = NuvioTheme.spacing.lg, shimmer = shimmer, cornerRadius = 10.dp)
+                    ShimmerBar(width = 52.dp, height = NuvioTheme.spacing.lg, shimmer = shimmer, cornerRadius = 10.dp)
                 }
             }
 
@@ -98,10 +99,10 @@ fun StreamCardSkeleton(
                         modifier = Modifier
                             .size(NuvioTheme.spacing.xxl)
                             .clip(RoundedCornerShape(NuvioTheme.radii.sm))
-                            .background(shimmerBrush)
+                            .shimmerBackground(shimmer)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    SkeletonBar(width = 64.dp, height = 10.dp, brush = shimmerBrush, cornerRadius = NuvioTheme.spacing.sm)
+                    ShimmerBar(width = 64.dp, height = 10.dp, shimmer = shimmer, cornerRadius = NuvioTheme.spacing.sm)
                 }
             }
         }
