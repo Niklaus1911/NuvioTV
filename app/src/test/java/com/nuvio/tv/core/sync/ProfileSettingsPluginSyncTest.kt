@@ -208,6 +208,28 @@ class ProfileSettingsPluginSyncTest {
     }
 
     @Test
+    fun `settings changed without the account server do not replace newer ones`() = runTest(dispatcher) {
+        val harness = harness(authenticated = true)
+        every { harness.authManager.awaitsFirstDownload("profile_settings", 1) } returns true
+        every { harness.authManager.markDownloaded("profile_settings", 1) } answers {
+            every { harness.authManager.awaitsFirstDownload("profile_settings", 1) } returns false
+        }
+        harness.remote[1] = settings(null, theme = "newer theme")
+        runCurrent()
+
+        harness.store(1, "theme_settings").edit { it[stringPreferencesKey("theme")] = "old theme" }
+        runCurrent()
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertTrue(harness.pushes.isEmpty())
+
+        harness.service.pullCurrentProfileFromRemote().getOrThrow()
+        assertEquals("newer theme", harness.store(1, "theme_settings").value[stringPreferencesKey("theme")])
+        harness.service.pushCurrentProfileToRemote().getOrThrow()
+        assertEquals(listOf(1), harness.pushes)
+    }
+
+    @Test
     fun `restoring grouping does not echo a push back to the cloud`() = runTest(dispatcher) {
         val harness = harness(authenticated = true)
         runCurrent()
@@ -364,7 +386,7 @@ class ProfileSettingsPluginSyncTest {
         )
         services += service
         val plugins = PluginDataStore(mockk(relaxed = true), Moshi.Builder().build(), factory, profileManager)
-        return Harness(service, plugins, factory, activeProfileId, remote, pulls, pushes)
+        return Harness(service, authManager, plugins, factory, activeProfileId, remote, pulls, pushes)
     }
 
     private fun grouping(enabled: Boolean) = buildJsonObject {
@@ -393,6 +415,7 @@ class ProfileSettingsPluginSyncTest {
 
     private data class Harness(
         val service: ProfileSettingsSyncService,
+        val authManager: AuthManager,
         val plugins: PluginDataStore,
         val factory: ProfileDataStoreFactory,
         val activeProfileId: MutableStateFlow<Int>,

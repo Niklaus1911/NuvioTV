@@ -117,6 +117,10 @@ import com.nuvio.tv.ui.components.LocalStartupLoadingState
 import com.nuvio.tv.ui.components.LocalStartupSplashEnabled
 import com.nuvio.tv.ui.components.StartupLoadingState
 import com.nuvio.tv.ui.components.StartupDestination
+import com.nuvio.tv.ui.components.areProfileLocksKnown
+import com.nuvio.tv.ui.components.isStartupContentReady
+import com.nuvio.tv.ui.components.shouldAutoSelectProfile
+import com.nuvio.tv.ui.components.shouldShowProfilePicker
 import com.nuvio.tv.ui.components.shouldShowStartupSplash
 import com.nuvio.tv.ui.components.startupDestinationForRoute
 import com.nuvio.tv.core.runtime.PluginRuntimeHooks
@@ -165,6 +169,7 @@ import com.nuvio.tv.data.local.AppOnboardingDataStore
 import com.nuvio.tv.data.local.AuthSessionNoticeDataStore
 import com.nuvio.tv.data.local.ExperienceModeDataStore
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
+import com.nuvio.tv.data.local.ProfileLockStateDataStore
 import com.nuvio.tv.data.local.StartupAuthNotice
 import com.nuvio.tv.data.local.ThemeDataStore
 import com.nuvio.tv.data.repository.MemberAccessRepository
@@ -229,6 +234,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -313,6 +319,9 @@ open class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var profileSyncService: ProfileSyncService
+
+    @Inject
+    lateinit var profileLockStateDataStore: ProfileLockStateDataStore
 
     @Inject
     lateinit var profileManager: ProfileManager
@@ -444,6 +453,9 @@ open class MainActivity : ComponentActivity() {
 
         setContent {
             var hasSelectedProfileThisSession by rememberSaveable { mutableStateOf(false) }
+            // Set when the app opens without the login, cleared by a pick on the profile screen.
+            var mustPickProfile by rememberSaveable { mutableStateOf(false) }
+            var openWithoutLogin by remember { mutableStateOf(false) }
             var startupSession by remember { mutableIntStateOf(0) }
             // Triggered immediately on profile click (before system confirms selection).
             var splashTriggered by remember { mutableStateOf(false) }
@@ -528,9 +540,28 @@ open class MainActivity : ComponentActivity() {
             }
 
             var profileSwitchedManually by remember { mutableStateOf(false) }
-            val shouldAutoSelectProfile = rememberLastProfileEnabled &&
-                hasEverSelectedProfile && !activeProfileHasPin &&
-                !hasSelectedProfileThisSession && !profileSwitchedManually
+            val accountServerUnreachable by authManager.accountServerUnreachable.collectAsState()
+            LaunchedEffect(accountServerUnreachable, hasSeenAuthQrOnFirstLaunch) {
+                if (!accountServerUnreachable || hasSeenAuthQrOnFirstLaunch != true) return@LaunchedEffect
+                val savedPinStates = profileLockStateDataStore.pinEnabled.first()
+                if (!areProfileLocksKnown(profileManager.persistedProfileIds(), savedPinStates)) return@LaunchedEffect
+                if (authManager.authState.value !is AuthState.Loading) return@LaunchedEffect
+                splashTriggered = false
+                mustPickProfile = true
+                openWithoutLogin = true
+            }
+            LaunchedEffect(authState, hasEverSelectedProfile) {
+                // Signed out and the account's data is cleared: back to the normal start.
+                if (authState is AuthState.SignedOut && !hasEverSelectedProfile) mustPickProfile = false
+            }
+            val shouldAutoSelectProfile = shouldAutoSelectProfile(
+                mustPickProfile = mustPickProfile,
+                alreadySelected = hasSelectedProfileThisSession,
+                switchedManually = profileSwitchedManually,
+                rememberLastProfile = rememberLastProfileEnabled,
+                hasEverSelectedProfile = hasEverSelectedProfile,
+                activeProfileHasPin = activeProfileHasPin
+            )
             if (shouldAutoSelectProfile && !splashTriggered) {
                 splashTriggered = true
                 hasSelectedProfileThisSession = true
@@ -824,8 +855,11 @@ open class MainActivity : ComponentActivity() {
                     }) {
 
                     var startupDestination = StartupDestination.Loading
-                    val surfaceContentReady = hasSeenAuthQrOnFirstLaunch != null &&
-                        authState !is AuthState.Loading
+                    val surfaceContentReady = isStartupContentReady(
+                        hasSeenAuthQr = hasSeenAuthQrOnFirstLaunch,
+                        loginKnown = authState !is AuthState.Loading,
+                        openWithoutLogin = openWithoutLogin
+                    )
 
                     if (!surfaceContentReady) {
                         // Still loading auth state; nothing to show yet.
@@ -875,8 +909,12 @@ open class MainActivity : ComponentActivity() {
                         )
                     } else {
 
-                    val shouldShowProfileSelection =
-                        !hasSelectedProfileThisSession && (profiles.size > 1 || activeProfileHasPin)
+                    val shouldShowProfileSelection = shouldShowProfilePicker(
+                        mustPickProfile = mustPickProfile,
+                        alreadySelected = hasSelectedProfileThisSession,
+                        profileCount = profiles.size,
+                        activeProfileHasPin = activeProfileHasPin
+                    )
 
                     if (shouldShowProfileSelection) {
                         startupDestination = if (splashTriggered) StartupDestination.Loading else StartupDestination.ProfileSelection
@@ -901,6 +939,7 @@ open class MainActivity : ComponentActivity() {
                             },
                             onProfileSelected = {
                                 hasSelectedProfileThisSession = true
+                                mustPickProfile = false
                                 if (authManager.authState.value is AuthState.FullAccount) {
                                     startupSyncService.requestSyncNow()
                                 }
@@ -977,7 +1016,8 @@ open class MainActivity : ComponentActivity() {
                         layoutChosen -> Screen.Home.route
                         else -> Screen.LayoutSelection.route
                     }
-                    val navController = rememberNavController()
+                    // Without the login another profile can be picked than the one Android saved the screen of.
+                    val navController = key(openWithoutLogin) { rememberNavController() }
                     val navViewModelStoreOwner = rememberNavSessionViewModelStoreOwner(navController)
                     var optimisticRoute by remember { mutableStateOf<String?>(null) }
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
@@ -1319,6 +1359,8 @@ open class MainActivity : ComponentActivity() {
                             focusedSplashCacheKey = null
                             focusedSplashTheme = null
                             hasSelectedProfileThisSession = false
+                            // The lock states below are only in memory after a login.
+                            mustPickProfile = authState is AuthState.Loading
                         }
                         Box(modifier = Modifier.fillMaxSize()) {
                             CompositionLocalProvider(LocalNavViewModelStoreOwner provides navViewModelStoreOwner) {

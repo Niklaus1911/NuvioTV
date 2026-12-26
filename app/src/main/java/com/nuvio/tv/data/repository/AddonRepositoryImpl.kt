@@ -444,6 +444,7 @@ class AddonRepositoryImpl(
         if (finalList != currentCanonical) {
             preferences.setAddonOrder(finalList)
         }
+        addonSyncService.markDownloaded()
     }
 
     private fun placeholderAddon(

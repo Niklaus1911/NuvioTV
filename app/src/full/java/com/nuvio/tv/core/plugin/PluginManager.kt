@@ -573,6 +573,7 @@ class PluginManager @Inject constructor(
             dataStore.saveRepositories(reordered)
         }
         pruneOrphanedScrapersLocked(reordered)
+        pluginSyncService.markDownloaded()
     }
 
     private suspend fun deleteScraperArtifact(scraper: ScraperInfo) {

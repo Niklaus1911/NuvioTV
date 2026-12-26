@@ -66,6 +66,7 @@ private const val SETTINGS_PUSH_DEBOUNCE_MS = 1500L
 private const val FOREGROUND_PULL_DELAY_MS = 2500L
 private const val FOREGROUND_PULL_MIN_INTERVAL_MS = 60_000L
 private const val SETTINGS_SYNC_PLATFORM = "tv"
+private const val PROFILE_SETTINGS_DATA = "profile_settings"
 private const val PLAYER_SETTINGS_FEATURE = "player_settings"
 
 private val catalogKeysExcludedFromProfileSettingsBlob = setOf(
@@ -254,6 +255,7 @@ class ProfileSettingsSyncService @Inject constructor(
                 val blob = pullProfileFromRemote(profileId)
                 lastForegroundPullAtMs = SystemClock.elapsedRealtime()
                 if (blob == null) {
+                    authManager.markDownloaded(PROFILE_SETTINGS_DATA, profileId)
                     Log.d(TAG, "No remote profile settings blob for profile $profileId; keeping local settings")
                     return@withLock Result.success(inheritedPluginSettingsApplied)
                 }
@@ -263,11 +265,13 @@ class ProfileSettingsSyncService @Inject constructor(
                 val remoteSignature = buildSettingsSignature(featuresJson)
                 val localSignature = buildSettingsSignature(profileId)
                 if (remoteSignature == localSignature) {
+                    authManager.markDownloaded(PROFILE_SETTINGS_DATA, profileId)
                     Log.d(TAG, "Remote profile settings already match local for profile $profileId")
                     return@withLock Result.success(inheritedPluginSettingsApplied)
                 }
 
                 applySettingsBlob(profileId, featuresJson, remoteSignature)
+                authManager.markDownloaded(PROFILE_SETTINGS_DATA, profileId)
                 Log.d(TAG, "Applied remote profile settings blob for profile $profileId")
                 Result.success(true)
             } catch (e: Exception) {
@@ -395,6 +399,7 @@ class ProfileSettingsSyncService @Inject constructor(
         profileId: Int,
         settingsJson: JsonObject? = null
     ) {
+        check(!authManager.awaitsFirstDownload(PROFILE_SETTINGS_DATA, profileId)) { "Settings not downloaded yet" }
         val resolvedSettingsJson = settingsJson ?: exportSettingsBlob(profileId)
         val params = buildJsonObject {
             put("p_profile_id", profileId)

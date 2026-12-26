@@ -17,6 +17,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "AddonSyncService"
+private const val ADDON_DATA = "addons"
 
 @Singleton
 class AddonSyncService @Inject constructor(
@@ -50,6 +51,7 @@ class AddonSyncService @Inject constructor(
                 return@withContext Result.success(Unit)
             }
 
+            check(!authManager.awaitsFirstDownload(ADDON_DATA, profileId)) { "Addons not downloaded yet" }
             val localUrls = addonPreferences.installedAddonUrls.first()
             val userSetNames = addonPreferences.userSetNames.first()
             val enabledStates = addonPreferences.addonEnabledStates.first()
@@ -85,6 +87,9 @@ class AddonSyncService @Inject constructor(
             Result.failure(e)
         }
     }
+
+    /** Called once the downloaded list is applied. */
+    fun markDownloaded() = authManager.markDownloaded(ADDON_DATA, profileManager.activeProfileId.value)
 
     suspend fun getRemoteAddonUrls(): Result<List<String>> = withContext(Dispatchers.IO) {
         try {

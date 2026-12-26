@@ -29,6 +29,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "HomeCatalogSettingsSyncService"
+private const val HOME_CATALOG_DATA = "home_catalogs"
 private const val HOME_CATALOG_SHARED_SYNC_PLATFORM = "home_catalog_shared"
 private const val PAYLOAD_SAMPLE_LIMIT = 5
 private const val HIDE_UNRELEASED_CONTENT_KEY = "hide_unreleased_content"
@@ -106,6 +107,7 @@ class HomeCatalogSettingsSyncService @Inject constructor(
             val profileId = profileManager.activeProfileId.value
             val syncScope = currentScope(profileId)
                 ?: return@withContext Result.success(Unit)
+            check(!authManager.awaitsFirstDownload(HOME_CATALOG_DATA, profileId)) { "Home catalogs not downloaded yet" }
             val payload = loadLocalPayload()
             Log.d(TAG, "Push start profile=$profileId reason=$reason ${payload.summary()}")
             pushPayload(syncScope, payload)
@@ -150,6 +152,7 @@ class HomeCatalogSettingsSyncService @Inject constructor(
                 settingsJson = remoteBlob?.settingsJson ?: buildJsonObject { }
             )
             if (remoteBlob == null) {
+                authManager.markDownloaded(HOME_CATALOG_DATA, profileId)
                 Log.d(TAG, "No remote row profile=$profileId; preserving local (startup is pull-only)")
                 return@withContext Result.success(false)
             }
@@ -162,6 +165,7 @@ class HomeCatalogSettingsSyncService @Inject constructor(
             Log.d(TAG, "Pull remote payload profile=$profileId ${remotePayload.summary()}")
 
             if (remotePayload.items.isEmpty()) {
+                authManager.markDownloaded(HOME_CATALOG_DATA, profileId)
                 Log.d(TAG, "Remote payload empty profile=$profileId; preserving local (startup is pull-only)")
                 return@withContext Result.success(false)
             }
@@ -173,6 +177,7 @@ class HomeCatalogSettingsSyncService @Inject constructor(
                 isSyncingFromRemote = false
             }
 
+            authManager.markDownloaded(HOME_CATALOG_DATA, profileId)
             Log.d(TAG, "Pull apply success profile=$profileId ${remotePayload.summary()}")
             Result.success(true)
         } catch (e: Exception) {

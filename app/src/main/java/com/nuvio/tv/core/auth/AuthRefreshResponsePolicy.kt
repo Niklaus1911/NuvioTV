@@ -1,9 +1,29 @@
 package com.nuvio.tv.core.auth
 
+import io.github.jan.supabase.annotations.SupabaseExperimental
+import io.github.jan.supabase.auth.event.AuthEvent
+import io.github.jan.supabase.auth.status.RefreshFailureCause
+import io.github.jan.supabase.exceptions.HttpRequestException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import java.io.IOException
 
+private const val TRANSIENT_AUTH_REFRESH_MESSAGE = "Transient Supabase auth refresh response"
+
 internal class TransientAuthRefreshException(statusCode: Int) :
-    IOException("Transient Supabase auth refresh response: HTTP $statusCode")
+    IOException("$TRANSIENT_AUTH_REFRESH_MESSAGE: HTTP $statusCode")
+
+/**
+ * True when a login refresh failed without any answer: no connection, a dropped one or a timeout.
+ * The Supabase client wraps [TransientAuthRefreshException], which is an answer, as a connection
+ * error and keeps only its message.
+ */
+@OptIn(SupabaseExperimental::class)
+internal fun isAccountServerUnreachable(event: AuthEvent): Boolean {
+    val cause = (event as? AuthEvent.RefreshFailure)?.cause as? RefreshFailureCause.NetworkError ?: return false
+    val error = cause.exception
+    return (error is HttpRequestException || error is HttpRequestTimeoutException) &&
+        error.message?.contains(TRANSIENT_AUTH_REFRESH_MESSAGE) != true
+}
 
 internal fun shouldRetryAuthRefreshResponse(
     statusCode: Int,

@@ -106,8 +106,15 @@ class MediaServerSyncService @Inject constructor(
         }
 
     private suspend fun sync(profileId: Int, pushOnly: Boolean): Boolean {
-        if (!canSync(profileId)) return false
+        // A pending push would replace the account's servers with this list, also after a restart. Without
+        // it the next sync merges: servers added here are kept, for the others the account wins.
+        val mayBeOutdated = authManager.awaitsFirstDownload(MEDIA_SERVER_DATA, profileId)
+        if (!canSync(profileId)) {
+            if (mayBeOutdated) repository.dropPendingPush(profileId)
+            return false
+        }
         repository.selectProfile(profileId)
+        if (mayBeOutdated) repository.dropPendingPush(profileId)
         val local = repository.syncSnapshot(profileId) ?: return false
         if (local.syncedKeys != null && (pushOnly || local.pendingPush)) {
             if (local.pendingPush) push(local)
@@ -116,12 +123,14 @@ class MediaServerSyncService @Inject constructor(
         val remote = pull(profileId)
         if (!canSync(profileId)) return false
         if (remote == null) {
+            authManager.markDownloaded(MEDIA_SERVER_DATA, profileId)
             if (local.servers.isNotEmpty() || local.pendingPush) push(local)
             return false
         }
         val merged = mergeSyncedServers(local.servers, remote, local.syncedKeys)
         val remoteKeys = remote.mapTo(mutableSetOf()) { it.key }
         if (!repository.applySync(local, merged, remoteKeys)) return false
+        authManager.markDownloaded(MEDIA_SERVER_DATA, profileId)
         if (merged.any { it.key !in remoteKeys && !refusedTypes.isRefused(it.providerId) }) {
             repository.syncSnapshot(profileId)?.let { push(it) }
         }
@@ -170,6 +179,7 @@ class MediaServerSyncService @Inject constructor(
 
     private companion object {
         const val TAG = "MediaServerSync"
+        const val MEDIA_SERVER_DATA = "media_servers"
         const val PUSH_DEBOUNCE_MS = 500L
         const val PROFILE_SYNC_DEBOUNCE_MS = 1000L
         const val FOREGROUND_DELAY_MS = 2500L

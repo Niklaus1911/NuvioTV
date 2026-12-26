@@ -268,11 +268,17 @@ fun ProfileSelectionScreen(
         val theme = profileThemes[pid]
         theme?.brandWordmarkResource
     }
-    val selectProfile: (Int) -> Unit = { profileId ->
+    val selectProfile: (UserProfile, Boolean) -> Unit = { profile, pinVerified ->
         if (!viewModel.isSelectingProfile) {
             onProfileClicked()
             viewModel.selectProfile(
-                id = profileId,
+                id = profile.id,
+                pinVerified = pinVerified,
+                onPinRequired = {
+                    onProfileSelectionFailed()
+                    pinOverlayError = null
+                    pinOverlayState = ProfilePinOverlayState.Unlock(profile)
+                },
                 onComplete = onProfileSelected,
                 onFailure = {
                     onProfileSelectionFailed()
@@ -422,7 +428,7 @@ fun ProfileSelectionScreen(
                                 pinOverlayError = null
                                 pinOverlayState = ProfilePinOverlayState.Unlock(profile)
                             } else {
-                                selectProfile(profile.id)
+                                selectProfile(profile, false)
                             }
                         }
                     },
@@ -475,7 +481,7 @@ fun ProfileSelectionScreen(
                                         if (verify.unlocked) {
                                             pinOverlayError = null
                                             pinOverlayState = null
-                                            selectProfile(activePinOverlay.profile.id)
+                                            selectProfile(activePinOverlay.profile, true)
                                         } else {
                                             pinOverlayError = if (verify.retryAfterSeconds > 0) {
                                                 context.getString(R.string.profile_pin_locked, verify.retryAfterSeconds)

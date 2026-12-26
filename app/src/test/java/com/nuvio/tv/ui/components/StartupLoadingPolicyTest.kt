@@ -8,6 +8,48 @@ import org.junit.Test
 
 class StartupLoadingPolicyTest {
     @Test
+    fun `startup waits for the login unless the account server cannot be reached`() {
+        assertFalse(isStartupContentReady(hasSeenAuthQr = true, loginKnown = false, openWithoutLogin = false))
+        assertTrue(isStartupContentReady(hasSeenAuthQr = true, loginKnown = false, openWithoutLogin = true))
+        assertTrue(isStartupContentReady(hasSeenAuthQr = false, loginKnown = true, openWithoutLogin = false))
+        assertFalse(isStartupContentReady(hasSeenAuthQr = false, loginKnown = false, openWithoutLogin = true))
+        assertFalse(isStartupContentReady(hasSeenAuthQr = null, loginKnown = true, openWithoutLogin = true))
+    }
+
+    @Test
+    fun `an empty or incomplete lock store is unknown`() {
+        assertFalse(areProfileLocksKnown(listOf(1), emptyMap()))
+        assertFalse(areProfileLocksKnown(listOf(1, 2), mapOf(1 to false)))
+        assertFalse(areProfileLocksKnown(emptyList(), mapOf(1 to false)))
+        assertTrue(areProfileLocksKnown(listOf(1, 2), mapOf(1 to false, 2 to true, 3 to false)))
+    }
+
+    @Test
+    fun `remember last profile does not open a profile without the login`() {
+        assertFalse(autoSelect(mustPickProfile = true))
+        assertTrue(autoSelect(mustPickProfile = false))
+        assertFalse(autoSelect(mustPickProfile = false, activeProfileHasPin = true))
+    }
+
+    @Test
+    fun `without the login the picker shows for a restored selection and a single profile`() {
+        assertTrue(shouldShowProfilePicker(true, alreadySelected = true, profileCount = 1, activeProfileHasPin = false))
+        assertFalse(shouldShowProfilePicker(false, alreadySelected = true, profileCount = 2, activeProfileHasPin = true))
+        assertFalse(shouldShowProfilePicker(false, alreadySelected = false, profileCount = 1, activeProfileHasPin = false))
+        assertTrue(shouldShowProfilePicker(false, alreadySelected = false, profileCount = 2, activeProfileHasPin = false))
+        assertTrue(shouldShowProfilePicker(false, alreadySelected = false, profileCount = 1, activeProfileHasPin = true))
+    }
+
+    private fun autoSelect(mustPickProfile: Boolean, activeProfileHasPin: Boolean = false) = shouldAutoSelectProfile(
+        mustPickProfile = mustPickProfile,
+        alreadySelected = false,
+        switchedManually = false,
+        rememberLastProfile = true,
+        hasEverSelectedProfile = true,
+        activeProfileHasPin = activeProfileHasPin
+    )
+
+    @Test
     fun `profile selection transitions through loading into experience setup`() {
         assertFalse(show(StartupDestination.ProfileSelection))
         assertTrue(show(StartupDestination.Loading))

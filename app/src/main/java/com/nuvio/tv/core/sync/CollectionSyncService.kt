@@ -21,6 +21,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "CollectionSyncService"
+private const val COLLECTION_DATA = "collections"
 
 @Singleton
 class CollectionSyncService @Inject constructor(
@@ -53,6 +54,7 @@ class CollectionSyncService @Inject constructor(
     suspend fun pushToRemote(): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val profileId = profileManager.activeProfileId.value
+            check(!authManager.awaitsFirstDownload(COLLECTION_DATA, profileId)) { "Collections not downloaded yet" }
             val json = collectionsDataStore.exportCurrentProfileJson()
 
             val collectionsJsonElement = if (json.isNullOrBlank()) {
@@ -97,6 +99,7 @@ class CollectionSyncService @Inject constructor(
             val rows = response.decodeList<SupabaseCollectionBlob>()
             val blob = rows.firstOrNull()
             if (blob == null) {
+                authManager.markDownloaded(COLLECTION_DATA, profileId)
                 Log.d(TAG, "No remote collections for profile $profileId; keeping local")
                 return@withContext Result.success(false)
             }
@@ -107,6 +110,7 @@ class CollectionSyncService @Inject constructor(
             // Preserve local if remote is empty but local has data
             val localCollections = collectionsDataStore.getCurrentCollections()
             if (remoteCollections.isEmpty() && localCollections.isNotEmpty()) {
+                authManager.markDownloaded(COLLECTION_DATA, profileId)
                 Log.w(TAG, "Remote collections empty while local has ${localCollections.size}; preserving local")
                 return@withContext Result.success(false)
             }
@@ -114,6 +118,7 @@ class CollectionSyncService @Inject constructor(
             // Check if different
             val localJson = collectionsDataStore.exportCurrentProfileJson() ?: ""
             if (remoteJson == localJson) {
+                authManager.markDownloaded(COLLECTION_DATA, profileId)
                 Log.d(TAG, "Remote collections already match local for profile $profileId")
                 return@withContext Result.success(false)
             }
@@ -125,6 +130,7 @@ class CollectionSyncService @Inject constructor(
                 isSyncingFromRemote = false
             }
 
+            authManager.markDownloaded(COLLECTION_DATA, profileId)
             Log.d(TAG, "Applied ${remoteCollections.size} remote collections for profile $profileId")
             Result.success(true)
         } catch (e: Exception) {
