@@ -21,6 +21,7 @@ import com.nuvio.tv.domain.model.ContentType
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.WatchProgress
+import com.nuvio.tv.domain.model.WatchedItem
 import com.nuvio.tv.domain.model.normalizeLanguageCode
 import com.nuvio.tv.domain.model.countryToLanguageCode
 import com.nuvio.tv.ui.util.formatEpisodeAirDateLabel
@@ -597,9 +598,10 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
                 val currentSeedByContentId = nextUpSeeds
                     .filter { it.season != null && it.episode != null }
                     .associateBy({ it.contentId }, { (it.season!! to it.episode!!) })
+                val inProgressIds = inProgressOnly.map { it.progress.contentId }.toSet()
                 val cachedNextUpItems = cachedNextUp.mapNotNull { cached ->
                     // Skip if this show is already in-progress (suppression)
-                    if (inProgressOnly.any { it.progress.contentId == cached.contentId }) return@mapNotNull null
+                    if (cached.contentId in inProgressIds) return@mapNotNull null
                     // Skip dismissed items
                     if (nextUpDismissKey(cached.contentId, cached.seedSeason, cached.seedEpisode) in dismissedNextUp) return@mapNotNull null
                     // Recalculate release alert flags from persisted timestamps so that
@@ -930,6 +932,11 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
                         cwLastProcessedNextUpContentIds.toSet()
                     }
                     val olderSeedContentIds = allSeedContentIds - processedContentIds - cwProcessedOlderSeedContentIds
+                    val resolvedContentIds by lazy(LazyThreadSafetyMode.NONE) {
+                        synchronized(cwNextUpResolutionCache) {
+                            contentIdsWithNextUpResolution(cwNextUpResolutionCache.keys)
+                        }
+                    }
                     val uncachedOlderSeedIds = olderSeedContentIds.filter { contentId ->
                         // Skip series validated recently — no new episodes expected within TTL.
                         if (fullyWatchedSeriesIds.isSeriesValidationFresh(contentId)) return@filter false
@@ -937,22 +944,18 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
                         // validation TTL has expired — otherwise stale badge flags
                         // (isNewSeasonRelease, isReleaseAlert) never get refreshed and
                         // new seasons won't show the correct badge until manual cache clear.
-                        synchronized(cwNextUpResolutionCache) {
-                            cwNextUpResolutionCache.keys.none { it.startsWith("$contentId|") }
-                        }
+                        contentId !in resolvedContentIds
                     }.toSet()
                     if (uncachedOlderSeedIds.isNotEmpty()) {
                         val seedsFromNextUp = nextUpSeeds
                             .filter { it.contentId in uncachedOlderSeedIds }
                             .filter { isSeriesTypeCW(it.contentType) && it.season != null && it.episode != null && it.season != 0 }
                             .filter { shouldUseAsCompletedSeed(it) }
-                        val seedsFromWatchedItems = uncachedOlderSeedIds
-                            .filter { contentId -> seedsFromNextUp.none { it.contentId == contentId } }
+                        val idsWithoutSeed = uncachedOlderSeedIds - seedsFromNextUp.mapTo(mutableSetOf()) { it.contentId }
+                        val furthestWatched = furthestWatchedEpisodes(allWatchedItems, idsWithoutSeed)
+                        val seedsFromWatchedItems = idsWithoutSeed
                             .mapNotNull { contentId ->
-                                val latestEpisode = allWatchedItems
-                                    .filter { it.contentId == contentId && it.season != null && it.episode != null }
-                                    .maxWithOrNull(compareBy({ it.season }, { it.episode }))
-                                    ?: return@mapNotNull null
+                                val latestEpisode = furthestWatched[contentId] ?: return@mapNotNull null
                                 WatchProgress(
                                     contentId = contentId,
                                     contentType = "series",
@@ -1169,16 +1172,16 @@ internal fun HomeViewModel.loadContinueWatchingPipeline(
                         )
                     }
                 val recentIds = nextUpItems.map { it.info.contentId }.toSet()
-                val inProgressIds = inProgressOnly.map { it.progress.contentId }.toSet()
                 // Exclude cached older items for series that the fresh pipeline evaluated
                 // but didn't produce a next-up for (e.g. fully watched series).
                 val rejectedByFreshPipeline = synchronized(cwLastProcessedNextUpContentIds) {
                     cwLastProcessedNextUpContentIds.toSet()
                 } - recentIds
+                val cachedOlderIds = cachedOlderNextUp.mapTo(mutableSetOf()) { it.info.contentId }
                 val olderToInclude = (persistedOlderItems + cachedOlderNextUp)
                     .distinctBy { it.info.contentId }
                     .filter {
-                        val isCachedFromDisk = cachedOlderNextUp.any { c -> c.info.contentId == it.info.contentId }
+                        val isCachedFromDisk = it.info.contentId in cachedOlderIds
                         val pass =
                             (!snapshot.hasLoadedRemoteProgress || it.info.contentId in activeSeedContentIds || isCachedFromDisk) &&
                             it.info.contentId !in recentIds &&
@@ -1465,6 +1468,37 @@ private fun isMalformedNextUpSeedContentId(contentId: String?): Boolean {
         "tmdb", "imdb", "trakt", "tmdb:", "imdb:", "trakt:" -> true
         else -> false
     }
+}
+
+/**
+ * The content ids that [resolutionKeys] (`contentId|season|episode...`) hold an answer for. An id
+ * can contain `|` itself, so the text before every `|` counts, not only before the first.
+ */
+internal fun contentIdsWithNextUpResolution(resolutionKeys: Collection<String>): Set<String> =
+    buildSet {
+        resolutionKeys.forEach { key ->
+            var separator = key.indexOf('|')
+            while (separator >= 0) {
+                add(key.substring(0, separator))
+                separator = key.indexOf('|', separator + 1)
+            }
+        }
+    }
+
+/** The furthest watched episode of each of [contentIds]. The first one listed wins a tie. */
+internal fun furthestWatchedEpisodes(
+    watchedItems: List<WatchedItem>,
+    contentIds: Set<String>
+): Map<String, WatchedItem> {
+    if (contentIds.isEmpty()) return emptyMap()
+    val byEpisode = compareBy<WatchedItem>({ it.season }, { it.episode })
+    val furthest = HashMap<String, WatchedItem>()
+    watchedItems.forEach { item ->
+        if (item.season == null || item.episode == null || item.contentId !in contentIds) return@forEach
+        val current = furthest[item.contentId]
+        if (current == null || byEpisode.compare(item, current) > 0) furthest[item.contentId] = item
+    }
+    return furthest
 }
 
 private fun choosePreferredNextUpSeed(items: List<WatchProgress>, nextUpFromFurthestEpisode: Boolean = true): WatchProgress? {
