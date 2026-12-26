@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.profile.ProfileManager
+import com.nuvio.tv.data.local.ProfileLockStateDataStore
 import com.nuvio.tv.data.remote.supabase.SupabaseProfileLockState
 import com.nuvio.tv.data.remote.supabase.SupabaseProfile
 import com.nuvio.tv.data.remote.supabase.SupabaseProfilePinVerifyResult
@@ -23,6 +24,8 @@ import javax.inject.Singleton
 
 private const val TAG = "ProfileSyncService"
 private const val PROFILE_PULL_MIN_INTERVAL_MS = 10_000L
+private const val PROFILE_LIST_DATA = "profiles"
+private const val WHOLE_ACCOUNT = 0
 
 internal data class ProfilePullFreshness(
     val userId: String? = null,
@@ -47,7 +50,8 @@ class ProfileSyncService @Inject constructor(
     private val authManager: AuthManager,
     private val postgrest: Postgrest,
     private val profileManager: ProfileManager,
-    private val syncClientIdentity: SyncClientIdentity
+    private val syncClientIdentity: SyncClientIdentity,
+    private val profileLockStateDataStore: ProfileLockStateDataStore
 ) {
     private val pullMutex = Mutex()
     private var pullFreshness = ProfilePullFreshness()
@@ -62,8 +66,13 @@ class ProfileSyncService @Inject constructor(
         }
     }
 
+    // The server deletes every profile missing from an upload.
+    private fun requireDownloadedProfiles() =
+        check(!authManager.awaitsFirstDownload(PROFILE_LIST_DATA, WHOLE_ACCOUNT)) { "Profiles not downloaded yet" }
+
     suspend fun pushToRemote(): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            requireDownloadedProfiles()
             val profiles = profileManager.profiles.value
 
             val params = buildJsonObject {
@@ -130,6 +139,7 @@ class ProfileSyncService @Inject constructor(
                     profileManager.replaceAllProfiles(profiles)
                     Log.d(TAG, "Merged ${profiles.size} remote profiles into local store")
                 }
+                authManager.markDownloaded(PROFILE_LIST_DATA, WHOLE_ACCOUNT)
 
                 val currentUserId = (authManager.authState.value as? AuthState.FullAccount)?.userId
                 if (userId != null && currentUserId == userId) {
@@ -149,6 +159,7 @@ class ProfileSyncService @Inject constructor(
 
     suspend fun deleteProfileData(profileId: Int): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            requireDownloadedProfiles()
             val params = buildJsonObject {
                 put("p_profile_id", profileId)
                 putSyncOriginClientId(syncClientIdentity)
@@ -165,13 +176,19 @@ class ProfileSyncService @Inject constructor(
         }
     }
 
+    /** Downloads the PIN state of every profile and saves it for a start without the account server. */
     suspend fun pullProfileLockStates(): Result<Map<Int, Boolean>> = withContext(Dispatchers.IO) {
         try {
+            val userId = authManager.currentUserId
             val response = withJwtRefreshRetry {
                 postgrest.rpc("sync_pull_profile_locks")
             }
             val remote = response.decodeList<SupabaseProfileLockState>()
             val result = remote.associate { it.profileIndex to it.pinEnabled }
+            // The list is empty when the request went out without a session; that must not unlock anything.
+            if (result.isNotEmpty() && userId != null && userId == authManager.currentUserId) {
+                profileLockStateDataStore.replaceAll(result)
+            }
             Result.success(result)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull profile lock states", e)

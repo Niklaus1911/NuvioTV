@@ -104,6 +104,8 @@ class ProfileManager internal constructor(
 
     suspend fun currentPersistedActiveProfileId(): Int = profileDataStore.activeProfileId.first()
 
+    suspend fun persistedProfileIds(): List<Int> = profileDataStore.profilesList.first().map { it.id }
+
     /**
      * True from the moment [profileId]'s data starts being deleted until a profile reusing its id is
      * created. Writes pinned to a profile skip it, so they cannot recreate a deleted profile's files.

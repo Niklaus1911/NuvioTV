@@ -15,6 +15,7 @@ import com.nuvio.tv.data.remote.supabase.TvLoginStartResult
 import com.nuvio.tv.domain.model.AuthState
 import com.nuvio.tv.domain.model.ServerConfiguration
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.github.jan.supabase.annotations.SupabaseExperimental
 import io.github.jan.supabase.auth.Auth
 import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.postgrest.Postgrest
@@ -45,6 +46,7 @@ import java.net.ConnectException
 import java.net.NoRouteToHostException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Named
@@ -93,12 +95,46 @@ class AuthManager @Inject constructor(
     private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
     val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
+    private val _accountServerUnreachable = MutableStateFlow(false)
+
+    /**
+     * True once a login refresh failed because the account server cannot be reached while the login
+     * was still unknown. Stays true for the rest of the run.
+     */
+    val accountServerUnreachable: StateFlow<Boolean> = _accountServerUnreachable.asStateFlow()
+    private val downloadedAccountData = ConcurrentHashMap.newKeySet<String>()
+
     private var cachedEffectiveUserId: String? = null
     private var cachedEffectiveUserSourceUserId: String? = null
 
     init {
         observeSessionStatus()
+        observeRefreshFailures()
         scope.launch { File(context.filesDir, "auth_diagnostics_queue.jsonl").delete() }
+    }
+
+    // The session status shows a failure only after the token has expired, but supabase-kt already
+    // holds the login back during the last 20% of its life.
+    @OptIn(SupabaseExperimental::class)
+    private fun observeRefreshFailures() {
+        scope.launch {
+            auth.events.collect { event ->
+                if (_authState.value is AuthState.Loading && isAccountServerUnreachable(event)) {
+                    _accountServerUnreachable.value = true
+                }
+            }
+        }
+    }
+
+    /**
+     * After a start without the account server the TV can hold older data than the account, so [data]
+     * must not be uploaded for [profileId] until it was downloaded once.
+     */
+    fun awaitsFirstDownload(data: String, profileId: Int): Boolean =
+        accountServerUnreachable.value && "$data:$profileId" !in downloadedAccountData
+
+    fun markDownloaded(data: String, profileId: Int) {
+        if (isAuthenticated) downloadedAccountData += "$data:$profileId"
     }
 
     private fun observeSessionStatus() {

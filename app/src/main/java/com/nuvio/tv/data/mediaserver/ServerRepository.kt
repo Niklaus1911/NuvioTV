@@ -361,6 +361,12 @@ class ServerRepository(
         persist(mutableState.value.connections, synchronized(lock) { tokens })
     }
 
+    fun dropPendingPush(profileId: Int) {
+        if (loadedProfileId != profileId || !pendingPush) return
+        pendingPush = false
+        persist(mutableState.value.connections, synchronized(lock) { tokens })
+    }
+
     override fun removeProfile(profileId: Int) {
         runCatching { persistence.write(profileId, null) }
             .onFailure { Log.w(TAG, "Unable to remove server connections", it) }

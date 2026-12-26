@@ -389,6 +389,7 @@ class AddonRepositoryImpl(
 
     suspend fun reconcileWithRemoteAddonUrls(
         remoteUrls: List<String>,
+        profileId: Int,
         removeMissingLocal: Boolean = true
     ) {
         val normalizedRemote = remoteUrls
@@ -444,6 +445,7 @@ class AddonRepositoryImpl(
         if (finalList != currentCanonical) {
             preferences.setAddonOrder(finalList)
         }
+        addonSyncService.markDownloaded(profileId)
     }
 
     private fun placeholderAddon(

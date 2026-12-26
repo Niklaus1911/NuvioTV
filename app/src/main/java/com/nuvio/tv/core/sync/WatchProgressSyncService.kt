@@ -394,6 +394,7 @@ class WatchProgressSyncService @Inject constructor(
                     return Result.success(fallbackResult)
                 }
                 val remoteEntries = pullFromRemote(profileId).getOrElse { throw it }
+                mutationStore.dropOutdatedProgressUpserts(remoteEntries.toMap(), profileId)
                 val pendingUpsertKeys = mutationStore.pendingProgressUpserts(profileId).keys
                 val pendingDeleteKeys = mutationStore.pendingProgressDeletes(profileId)
                 val hadUnsyncedProgress = watchProgressPreferences.mergeRemoteEntries(
@@ -454,6 +455,7 @@ class WatchProgressSyncService @Inject constructor(
                     progress?.let { key to it }
                 }.toMap()
                 val deletes = pageChanges.filterValues { it == null }.keys
+                mutationStore.dropOutdatedProgressUpserts(upserts, profileId)
                 val pendingUpsertKeys = mutationStore.pendingProgressUpserts(profileId).keys
                 val pendingDeleteKeys = mutationStore.pendingProgressDeletes(profileId)
                 val pagePreservedLocal = watchProgressPreferences.applyRemoteChanges(
@@ -496,6 +498,7 @@ class WatchProgressSyncService @Inject constructor(
         resetDeltaState: Boolean
     ): WatchProgressRemoteSyncResult {
         val remoteEntries = pullFromRemote(profileId).getOrElse { throw it }
+        mutationStore.dropOutdatedProgressUpserts(remoteEntries.toMap(), profileId)
         val pendingUpsertKeys = mutationStore.pendingProgressUpserts(profileId).keys
         val pendingDeleteKeys = mutationStore.pendingProgressDeletes(profileId)
         val hadUnsyncedProgress = watchProgressPreferences.mergeRemoteEntries(

@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -166,11 +167,22 @@ class ProfileSelectionViewModel @Inject constructor(
     var isSelectingProfile = false
         private set
 
-    fun selectProfile(id: Int, onComplete: () -> Unit, onFailure: () -> Unit) {
+    fun selectProfile(
+        id: Int,
+        pinVerified: Boolean,
+        onPinRequired: () -> Unit,
+        onComplete: () -> Unit,
+        onFailure: () -> Unit
+    ) {
         if (isSelectingProfile) return
         isSelectingProfile = true
         viewModelScope.launch {
             try {
+                // The screen can be clicked before profilePinEnabled has loaded.
+                if (!pinVerified && profileLockStateDataStore.pinEnabled.first()[id] == true) {
+                    onPinRequired()
+                    return@launch
+                }
                 profileManager.setActiveProfile(id)
                 onComplete()
             } catch (error: CancellationException) {
@@ -278,10 +290,7 @@ class ProfileSelectionViewModel @Inject constructor(
             var attempt = 0
             while (attempt < 4) {
                 val result = profileSyncService.pullProfileLockStates()
-                if (result.isSuccess) {
-                    profileLockStateDataStore.replaceAll(result.getOrNull().orEmpty())
-                    return@launch
-                }
+                if (result.isSuccess) return@launch
                 Log.e(
                     "ProfileSelectionVM",
                     "Failed to refresh profile PIN states (attempt=$attempt)",
