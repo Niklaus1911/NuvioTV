@@ -32,6 +32,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
@@ -1159,98 +1161,132 @@ class PluginManager @Inject constructor(
             it.manifestEnabled && !PluginSafety.isVideoEasyScraper(it.id, it.name, it.filename)
         } && repoStateScrapers.none { it.enabled }
         
-        scraperInfos.forEach { info ->
-            try {
-                val codeUrl = if (info.filename.startsWith("http")) {
-                    info.filename
-                } else {
-                    "$baseUrl/${info.filename}"
-                }
-                
-                // Check response size before downloading
-                val headRequest = Request.Builder()
-                    .url(codeUrl)
-                    .head()
-                    .header("Cache-Control", "no-cache")
-                    .build()
-                
-                val contentLength = httpClient.newCall(headRequest).execute().use { headResponse ->
-                    headResponse.header("Content-Length")?.toLongOrNull() ?: 0
-                }
-                
-                if (contentLength > MAX_RESPONSE_SIZE) {
-                    Log.w(TAG, "Scraper ${info.name} too large: $contentLength bytes")
-                    return@forEach
-                }
-                
-                // Download code
-                val codeRequest = Request.Builder()
-                    .url(codeUrl)
-                    .header("User-Agent", pluginUserAgent)
-                    .header("Cache-Control", "no-cache")
-                    .build()
-                
-                val code = httpClient.newCall(codeRequest).execute().use { codeResponse ->
-                    if (!codeResponse.isSuccessful) {
-                        Log.e(TAG, "Failed to download scraper ${info.name}: ${codeResponse.code}")
-                        return@forEach
+        val downloadSemaphore = Semaphore(MAX_PARALLEL_JS_DOWNLOADS)
+        val saveMutex = Mutex()
+        // Entries that share an id write the same file, so they stay in sequence and the last one wins.
+        val downloaded = scraperInfos.withIndex().groupBy { it.value.id }.values
+            .map { sameId ->
+                async {
+                    sameId.filter { (_, info) ->
+                        downloadSemaphore.withPermit { downloadJsScraperCode(repoId, baseUrl, info, saveMutex) }
                     }
-
-                    codeResponse.body?.string() ?: return@forEach
                 }
-
-                try {
-                    val sha = sha256Hex(code)
-                    val hasHrefliLogs = code.contains("[UHDMovies][Hrefli]", ignoreCase = false) ||
-                        code.contains("[Hrefli]", ignoreCase = false)
-                    Log.d(
-                        TAG,
-                        "Downloaded scraper code: ${info.name}(${info.id}) bytes=${code.toByteArray(Charsets.UTF_8).size} sha256=${sha.take(12)} hrefliLogs=$hasHrefliLogs url=$codeUrl"
-                    )
-                } catch (_: Exception) {
-                    // ignore
-                }
-                
-                // Create scraper info
-                val scraperId = "$repoId:${info.id}"
-                val existingScraper = existingScrapers.firstOrNull { it.id == scraperId }
-                val defaultEnabled = !repoDisabled && info.enabled &&
-                    !PluginSafety.isVideoEasyScraper(
-                        scraperId = info.id,
-                        scraperName = info.name,
-                        filename = info.filename
-                    )
-                val scraper = ScraperInfo(
-                    id = scraperId,
-                    repositoryId = repoId,
-                    name = info.name,
-                    description = info.description ?: "",
-                    version = info.version,
-                    filename = info.filename,
-                    supportedTypes = info.supportedTypes,
-                    enabled = existingScraper?.enabled ?: defaultEnabled,
-                    manifestEnabled = info.enabled,
-                    logo = info.logo,
-                    contentLanguage = info.contentLanguage ?: emptyList(),
-                    formats = info.formats
-                )
-                
-                // Save code
-                dataStore.saveScraperCode(scraperId, code)
-                
-                // Update scraper list
-                existingScrapers.removeAll { it.id == scraperId }
-                existingScrapers.add(scraper)
-                
-                Log.d(TAG, "Downloaded scraper: ${info.name}")
-                
-            } catch (e: Exception) {
-                Log.e(TAG, "Error downloading scraper ${info.name}: ${e.message}", e)
             }
+            .awaitAll()
+            .flatten()
+            .sortedBy { it.index }
+
+        // Update scraper list in manifest order
+        downloaded.forEach { (_, info) ->
+            val scraperId = "$repoId:${info.id}"
+            val existingScraper = existingScrapers.firstOrNull { it.id == scraperId }
+            val defaultEnabled = !repoDisabled && info.enabled &&
+                !PluginSafety.isVideoEasyScraper(
+                    scraperId = info.id,
+                    scraperName = info.name,
+                    filename = info.filename
+                )
+            val scraper = ScraperInfo(
+                id = scraperId,
+                repositoryId = repoId,
+                name = info.name,
+                description = info.description ?: "",
+                version = info.version,
+                filename = info.filename,
+                supportedTypes = info.supportedTypes,
+                enabled = existingScraper?.enabled ?: defaultEnabled,
+                manifestEnabled = info.enabled,
+                logo = info.logo,
+                contentLanguage = info.contentLanguage ?: emptyList(),
+                formats = info.formats
+            )
+            existingScrapers.removeAll { it.id == scraperId }
+            existingScrapers.add(scraper)
         }
 
         pruneScrapersRemovedFromManifest(existingScrapers, repoId, manifestScraperIds)
         dataStore.saveScrapers(existingScrapers)
+    }
+
+    /**
+     * Downloads and saves the code of one scraper. Returns false, keeping the old code, if that fails.
+     * The requests block, so cancellation is checked by hand before each request and before saving.
+     */
+    private suspend fun downloadJsScraperCode(
+        repoId: String,
+        baseUrl: String,
+        info: ScraperManifestInfo,
+        saveMutex: Mutex
+    ): Boolean {
+        try {
+            val codeUrl = if (info.filename.startsWith("http")) {
+                info.filename
+            } else {
+                "$baseUrl/${info.filename}"
+            }
+
+            // Check response size before downloading
+            currentCoroutineContext().ensureActive()
+            val headRequest = Request.Builder()
+                .url(codeUrl)
+                .head()
+                .header("Cache-Control", "no-cache")
+                .build()
+
+            val contentLength = httpClient.newCall(headRequest).execute().use { headResponse ->
+                headResponse.header("Content-Length")?.toLongOrNull() ?: 0
+            }
+
+            if (contentLength > MAX_RESPONSE_SIZE) {
+                Log.w(TAG, "Scraper ${info.name} too large: $contentLength bytes")
+                return false
+            }
+
+            // Download code
+            currentCoroutineContext().ensureActive()
+            val codeRequest = Request.Builder()
+                .url(codeUrl)
+                .header("User-Agent", pluginUserAgent)
+                .header("Cache-Control", "no-cache")
+                .build()
+
+            httpClient.newCall(codeRequest).execute().use { codeResponse ->
+                if (!codeResponse.isSuccessful) {
+                    Log.e(TAG, "Failed to download scraper ${info.name}: ${codeResponse.code}")
+                    return false
+                }
+
+                val body = codeResponse.body ?: return false
+                // Receive the bytes in parallel, but decode and save one scraper at a time: the
+                // decoded copies take several times the memory of the raw body.
+                body.source().request(Long.MAX_VALUE)
+                saveMutex.withLock {
+                    currentCoroutineContext().ensureActive()
+                    val code = body.string()
+                    try {
+                        val sha = sha256Hex(code)
+                        val hasHrefliLogs = code.contains("[UHDMovies][Hrefli]", ignoreCase = false) ||
+                            code.contains("[Hrefli]", ignoreCase = false)
+                        Log.d(
+                            TAG,
+                            "Downloaded scraper code: ${info.name}(${info.id}) bytes=${code.toByteArray(Charsets.UTF_8).size} sha256=${sha.take(12)} hrefliLogs=$hasHrefliLogs url=$codeUrl"
+                        )
+                    } catch (_: Exception) {
+                        // ignore
+                    }
+
+                    dataStore.saveScraperCode("$repoId:${info.id}", code)
+                }
+            }
+
+            Log.d(TAG, "Downloaded scraper: ${info.name}")
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Error downloading scraper ${info.name}: ${e.message}", e)
+            return false
+        }
     }
 
     /**
@@ -1328,6 +1364,9 @@ class PluginManager @Inject constructor(
 
     companion object {
         private const val MAX_PARALLEL_DOWNLOADS = 10
+        // Lower than for DEX: whole bodies wait in memory for their turn to be decoded, and OkHttp
+        // keeps only 5 idle connections.
+        private const val MAX_PARALLEL_JS_DOWNLOADS = 5
         private const val STARTUP_REFRESH_MIN_AGE_MS = 6 * 60 * 60 * 1000L
     }
 }

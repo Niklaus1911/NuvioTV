@@ -229,17 +229,9 @@ class PluginManagerRefreshTest {
     fun `refreshing a JS repository removes scrapers deleted from the manifest`() = runBlocking {
         val server = MockWebServer()
         val code = "module.exports = {}"
-        server.enqueue(
-            MockResponse()
-                .setHeader("Content-Type", "application/json")
-                .setBody(
-                    """{"name":"JS repo","version":"2","scrapers":[{"id":"kept","name":"Kept","version":"2","filename":"kept.js"},{"id":"added","name":"Added","version":"1","filename":"added.js"}]}""",
-                ),
-        )
-        repeat(2) {
-            server.enqueue(MockResponse().setHeader("Content-Length", code.toByteArray().size))
-            server.enqueue(MockResponse().setBody(code))
-        }
+        server.servePlugins(
+            """{"name":"JS repo","version":"2","scrapers":[{"id":"kept","name":"Kept","version":"2","filename":"kept.js"},{"id":"added","name":"Added","version":"1","filename":"added.js"}]}""",
+        ) { MockResponse().setBody(code) }
         server.start()
 
         val repo = PluginRepository(
@@ -271,6 +263,7 @@ class PluginManagerRefreshTest {
         coVerify(exactly = 1) { dataStore.deleteScraperCode("repo-js:removed") }
         coVerify(exactly = 0) { dataStore.deleteScraperCode("repo-js:kept") }
         coVerify(exactly = 0) { dataStore.deleteScraperCode("repo-other:scraper") }
+        assertEquals(5, server.requestCount)
         server.shutdown()
     }
 
@@ -359,17 +352,9 @@ class PluginManagerRefreshTest {
     fun `refreshing a disabled JS repository keeps newly added scrapers disabled`() = runBlocking {
         val server = MockWebServer()
         val code = "module.exports = {}"
-        server.enqueue(
-            MockResponse()
-                .setHeader("Content-Type", "application/json")
-                .setBody(
-                    """{"name":"Disabled JS repo","version":"2","scrapers":[{"id":"existing","name":"Existing","version":"2","filename":"existing.js"},{"id":"added","name":"Added","version":"1","filename":"added.js"}]}""",
-                ),
-        )
-        repeat(2) {
-            server.enqueue(MockResponse().setHeader("Content-Length", code.toByteArray().size))
-            server.enqueue(MockResponse().setBody(code))
-        }
+        server.servePlugins(
+            """{"name":"Disabled JS repo","version":"2","scrapers":[{"id":"existing","name":"Existing","version":"2","filename":"existing.js"},{"id":"added","name":"Added","version":"1","filename":"added.js"}]}""",
+        ) { MockResponse().setBody(code) }
         server.start()
 
         val repo = PluginRepository(
@@ -390,6 +375,7 @@ class PluginManagerRefreshTest {
 
         assertEquals(2, savedSlot.captured.size)
         assertTrue(savedSlot.captured.none { it.enabled })
+        assertEquals(5, server.requestCount)
         server.shutdown()
     }
 
@@ -397,17 +383,9 @@ class PluginManagerRefreshTest {
     fun `refreshing a JS repository with only manifest-disabled scrapers still enables newly recovered scrapers`() = runBlocking {
         val server = MockWebServer()
         val code = "module.exports = {}"
-        server.enqueue(
-            MockResponse()
-                .setHeader("Content-Type", "application/json")
-                .setBody(
-                    """{"name":"Partial JS repo","version":"2","scrapers":[{"id":"disabled-in-manifest","name":"Manifest Off","version":"1","filename":"off.js","enabled":false},{"id":"recovered","name":"Recovered","version":"1","filename":"recovered.js","enabled":true}]}""",
-                ),
-        )
-        repeat(2) {
-            server.enqueue(MockResponse().setHeader("Content-Length", code.toByteArray().size))
-            server.enqueue(MockResponse().setBody(code))
-        }
+        server.servePlugins(
+            """{"name":"Partial JS repo","version":"2","scrapers":[{"id":"disabled-in-manifest","name":"Manifest Off","version":"1","filename":"off.js","enabled":false},{"id":"recovered","name":"Recovered","version":"1","filename":"recovered.js","enabled":true}]}""",
+        ) { MockResponse().setBody(code) }
         server.start()
 
         val repo = PluginRepository(
@@ -436,6 +414,7 @@ class PluginManagerRefreshTest {
         val byId = savedSlot.captured.associateBy { it.id }
         assertFalse(byId.getValue("repo-partial:disabled-in-manifest").enabled)
         assertTrue(byId.getValue("repo-partial:recovered").enabled)
+        assertEquals(5, server.requestCount)
         server.shutdown()
     }
 
