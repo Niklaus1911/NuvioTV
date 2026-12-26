@@ -194,7 +194,7 @@ class HomeLimitBenchTest {
         val good = list.filter { it.id.startsWith("good") }.flatMap { a -> a.catalogs.map { "${a.id}_movie_${it.id}" } }
         suspend fun waitFor(keys: List<String>, n: Int): Long {
             if (keys.isEmpty()) return -1
-            withTimeoutOrNull(400_000) { while (vm.snapshotCatalogKeys().count { it in keys } < n) delay(2) } ?: return -1
+            withTimeoutOrNull(100_000) { while (vm.snapshotCatalogKeys().count { it in keys } < n) delay(2) } ?: return -1
             return msSince(start)
         }
         val result = Triple(waitFor(good, 1), waitFor(good.take(4), minOf(4, good.size)), waitFor(good, good.size))
@@ -406,7 +406,12 @@ class HomeLimitBenchTest {
             downloading += call; downloads.accumulateAndGet(downloading.size, ::maxOf)
         }
         override fun callEnd(call: okhttp3.Call) { started.remove(call); downloading.remove(call) }
-        override fun callFailed(call: okhttp3.Call, ioe: java.io.IOException) = callEnd(call)
+        val failures = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        override fun callFailed(call: okhttp3.Call, ioe: java.io.IOException) {
+            failures += "${call.request().url.host}${call.request().url.encodedPath} after ${msSince(started[call] ?: 0)}: $ioe cause ${ioe.cause}"
+            callEnd(call)
+        }
+        fun unfinished() = started.map { (c, at) -> "${c.request().url.host}${c.request().url.encodedPath} open ${msSince(at)}" }
     }
 
     @Test
@@ -418,7 +423,7 @@ class HomeLimitBenchTest {
         }
         class Row(val first: Long, val top4: Long, val all: Long, val calls: Calls)
         val results = java.util.concurrent.ConcurrentHashMap<Pair<Case, Boolean>, List<Row>>()
-        for (round in 0 until 3) for (prefetch in listOf(true, false)) {
+        for (round in 0 until 4) for (prefetch in listOf(true)) {
             val building = AtomicInteger(cases.size); val go = CompletableDeferred<Unit>()
             cases.map { c ->
                 launch {
@@ -427,14 +432,16 @@ class HomeLimitBenchTest {
                         val client = addonClient().newBuilder().dns(link.dns).eventListener(calls).build()
                         val (first, top4, all) = rows((0 until c.addons).map { addon("good$it", link.url("good$it.test"), 3) }, HomeLayout.GRID, addonApi(client), prefetch,
                             ready = { if (building.decrementAndGet() == 0) go.complete(Unit); go.await() })
-                        results.merge(c to prefetch, listOf(Row(first, top4, all, calls))) { a, b -> a + b }
+                        if (round > 0) results.merge(c to prefetch, listOf(Row(first, top4, all, calls))) { a, b -> a + b }
+                        if (all < 0) out("home-https-lost", "round" to round, "http2" to c.http2, "kbit" to c.kbit, "rtt" to c.rtt, "rowKb" to c.kb, "addons" to c.addons, "thinkMs" to c.thinkMs,
+                            "answered" to calls.headerMs.size, "failures" to calls.failures.toList(), "unfinished" to calls.unfinished())
                         client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll()
                     }
                 }
             }.joinAll()
             io.mockk.clearAllMocks(answers = false)
         }
-        for (prefetch in listOf(true, false)) for (c in cases) {
+        for (prefetch in listOf(true)) for (c in cases) {
             val r = results.getValue(c to prefetch)
             out("home-https", "http2" to c.http2, "prefetch" to prefetch, "kbit" to c.kbit, "rtt" to c.rtt, "rowKb" to c.kb, "addons" to c.addons, "bufferKb" to c.bufferKb, "thinkMs" to c.thinkMs,
                 "firstRowMs" to median(r.map { it.first }), "top4Ms" to median(r.map { it.top4 }), "allRowsMs" to median(r.map { it.all }),
