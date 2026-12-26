@@ -45,6 +45,8 @@ private const val TMDB_TRAILER_FALLBACK_LANGUAGE = "en-US"
 private const val TMDB_SEASON_REQUEST_CONCURRENCY = 4
 private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
 private const val TMDB_TALK_GENRE_ID = 10767
+private const val TMDB_MOVIE_DETAILS_EXTRAS = "credits,alternative_titles"
+private const val TMDB_TV_DETAILS_EXTRAS = "aggregate_credits,alternative_titles"
 private val TALK_SHOW_HOST_CHARACTER_REGEX = Regex("\\b(co-?)?host(s|ess)?\\b", RegexOption.IGNORE_CASE)
 
 @Singleton
@@ -105,17 +107,16 @@ class TmdbMetadataService(
                 val (details, credits, images, ageRating, altTitles, trailers) = coroutineScope {
                     val detailsDeferred = async {
                         when (tmdbType) {
-                            "tv" -> tmdbApi.getTvDetails(numericId, TMDB_API_KEY, normalizedLanguage)
-                            else -> tmdbApi.getMovieDetails(numericId, TMDB_API_KEY, normalizedLanguage)
+                            "tv" -> tmdbApi.getTvDetails(numericId, TMDB_API_KEY, normalizedLanguage, TMDB_TV_DETAILS_EXTRAS)
+                            else -> tmdbApi.getMovieDetails(numericId, TMDB_API_KEY, normalizedLanguage, TMDB_MOVIE_DETAILS_EXTRAS)
                         }.body()
                     }
+                    // Credits and alt titles come with the details: OkHttp runs five requests per host, and
+                    // "More like this" needs one of them.
                     val creditsDeferred = async {
                         when (tmdbType) {
-                            "tv" -> {
-                                val aggregate = tmdbApi.getTvAggregateCredits(numericId, TMDB_API_KEY, normalizedLanguage).body()
-                                aggregate?.let { mapAggregateCreditsToStandard(it) }
-                            }
-                            else -> tmdbApi.getMovieCredits(numericId, TMDB_API_KEY, normalizedLanguage).body()
+                            "tv" -> detailsDeferred.await()?.aggregateCredits?.let { mapAggregateCreditsToStandard(it) }
+                            else -> detailsDeferred.await()?.credits
                         }
                     }
                     val imagesDeferred = async {
@@ -137,14 +138,7 @@ class TmdbMetadataService(
                         }
                     }
                     val altTitlesDeferred = async {
-                        runCatching {
-                            val resp = when (tmdbType) {
-                                "tv" -> tmdbApi.getTvAlternativeTitles(numericId, TMDB_API_KEY).body()
-                                else -> tmdbApi.getMovieAlternativeTitles(numericId, TMDB_API_KEY).body()
-                            }
-                            (resp?.movieTitles ?: resp?.tvTitles).orEmpty()
-                                .mapNotNull { it.title?.trim()?.takeIf(String::isNotBlank) }
-                        }.getOrDefault(emptyList())
+                        parseAlternativeTitles(detailsDeferred.await()?.alternativeTitles)
                     }
                     val trailersDeferred = async {
                         fetchTmdbTrailers(
@@ -1643,6 +1637,13 @@ private fun selectTvAgeRating(
     return ratings
         .mapNotNull { it.rating?.trim() }
         .firstOrNull { it.isNotBlank() }
+}
+
+/** Reads an appended `alternative_titles`: TMDB lists them under `titles` for a movie, `results` for a show. */
+private fun parseAlternativeTitles(appended: Any?): List<String> {
+    val body = appended as? Map<*, *> ?: return emptyList()
+    return ((body["titles"] ?: body["results"]) as? List<*>).orEmpty()
+        .mapNotNull { ((it as? Map<*, *>)?.get("title") as? String)?.trim()?.takeIf(String::isNotBlank) }
 }
 
 data class TmdbMovieCollection(

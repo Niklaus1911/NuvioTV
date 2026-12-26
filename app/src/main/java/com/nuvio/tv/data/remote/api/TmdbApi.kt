@@ -46,14 +46,16 @@ interface TmdbApi {
     suspend fun getMovieDetails(
         @Path("movie_id") movieId: Int,
         @Query("api_key") apiKey: String,
-        @Query("language") language: String? = null
+        @Query("language") language: String? = null,
+        @Query("append_to_response") appendToResponse: String? = null
     ): Response<TmdbDetailsResponse>
 
     @GET("tv/{tv_id}")
     suspend fun getTvDetails(
         @Path("tv_id") tvId: Int,
         @Query("api_key") apiKey: String,
-        @Query("language") language: String? = null
+        @Query("language") language: String? = null,
+        @Query("append_to_response") appendToResponse: String? = null
     ): Response<TmdbDetailsResponse>
 
     @GET("movie/{movie_id}/credits")
@@ -257,18 +259,6 @@ interface TmdbApi {
         @Query("page") page: Int = 1
     ): Response<TmdbKeywordSearchResponse>
 
-    @GET("movie/{movie_id}/alternative_titles")
-    suspend fun getMovieAlternativeTitles(
-        @Path("movie_id") movieId: Int,
-        @Query("api_key") apiKey: String
-    ): Response<TmdbAlternativeTitlesResponse>
-
-    @GET("tv/{tv_id}/alternative_titles")
-    suspend fun getTvAlternativeTitles(
-        @Path("tv_id") tvId: Int,
-        @Query("api_key") apiKey: String
-    ): Response<TmdbAlternativeTitlesResponse>
-
     /** A movie's title and year with every other name it goes by, in one request. */
     @GET("movie/{movie_id}?append_to_response=alternative_titles,translations")
     suspend fun getMovieNames(
@@ -326,8 +316,7 @@ data class TmdbTranslationData(
 
 @JsonClass(generateAdapter = true)
 data class TmdbAlternativeTitlesResponse(
-    @Json(name = "titles") val movieTitles: List<TmdbAlternativeTitle>? = null,
-    @Json(name = "results") val tvTitles: List<TmdbAlternativeTitle>? = null
+    @Json(name = "titles") val movieTitles: List<TmdbAlternativeTitle>? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -406,7 +395,12 @@ data class TmdbDetailsResponse(
     @Json(name = "last_air_date") val lastAirDate: String? = null,
     @Json(name = "status") val status: String? = null,
     @Json(name = "belongs_to_collection") val belongsToCollection: TmdbCollectionSummary? = null,
-    @Json(name = "seasons") val seasons: List<TmdbSeasonSummary>? = null
+    @Json(name = "seasons") val seasons: List<TmdbSeasonSummary>? = null,
+    // The rest only when asked for with append_to_response.
+    @Json(name = "credits") val credits: TmdbCreditsResponse? = null,
+    @Json(name = "aggregate_credits") val aggregateCredits: TmdbAggregateCreditsResponse? = null,
+    /** Untyped, so that a malformed value cannot fail the details it comes with. */
+    @Json(name = "alternative_titles") val alternativeTitles: Any? = null
 )
 
 @JsonClass(generateAdapter = true)
