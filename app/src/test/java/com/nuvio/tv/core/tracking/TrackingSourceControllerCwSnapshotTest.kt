@@ -4,6 +4,7 @@ import com.nuvio.tv.TestPreferencesStore
 import com.nuvio.tv.data.local.ContinueWatchingEnrichmentCache
 import com.nuvio.tv.data.local.TraktSettingsDataStore
 import com.nuvio.tv.data.local.WATCHED_SERIES_IDS_KEY
+import com.nuvio.tv.data.local.WATCHED_SERIES_REVALIDATE_KEY
 import com.nuvio.tv.data.local.WatchProgressSource
 import com.nuvio.tv.data.local.WatchedItemsPreferences
 import com.nuvio.tv.data.local.WatchedSeriesStateHolder
@@ -22,6 +23,9 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TrackingSourceControllerCwSnapshotTest {
@@ -130,6 +134,37 @@ class TrackingSourceControllerCwSnapshotTest {
 
         assertEquals(emptySet<String>(), store.value[WATCHED_SERIES_IDS_KEY])
         coVerify(exactly = 0) { provider.refresh(any()) }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a source change drops only that profile's stored deadlines, also when it is no longer active`() = runTest {
+        for (source in listOf(WatchProgressSource.TRAKT, WatchProgressSource.NUVIO_SYNC)) for (switchMidClear in listOf(false, true)) {
+            val activeProfile = MutableStateFlow(1)
+            val saved = (1..2).associateWith { TestPreferencesStore(savedWatchedPrefs(setOf("tt_$it"), mapOf("tt_$it" to Long.MAX_VALUE))) }
+            val holder = WatchedSeriesStateHolder(
+                watchedSeriesFactory(saved.toMutableMap()), profileManagerMock(activeProfile), StandardTestDispatcher(testScheduler)
+            )
+            advanceUntilIdle()
+            assertTrue(holder.hasBeenValidated("tt_1"))
+            val other = if (source == WatchProgressSource.TRAKT) WatchProgressSource.NUVIO_SYNC else WatchProgressSource.TRAKT
+            val settings = mockk<TraktSettingsDataStore>(relaxed = true) { coEvery { getWatchProgressSource(1) } returns other }
+            val provider = mockk<TrackingProgressProvider>(relaxed = true) { every { providerId } returns TrackingProviderId.TRAKT }
+            val cwCache = mockk<ContinueWatchingEnrichmentCache>(relaxed = true) {
+                coEvery { saveNextUpSnapshot(any(), any(), 1) } coAnswers {
+                    if (switchMidClear) { activeProfile.value = 2; advanceUntilIdle() }
+                }
+            }
+
+            controller(activeProfile, settings, setOf(provider), holder = holder, cwCache = cwCache).selectWatchProgressSource(source)
+            advanceUntilIdle()
+
+            assertNull(saved.getValue(1).value[WATCHED_SERIES_REVALIDATE_KEY])
+            assertEquals(if (source == WatchProgressSource.TRAKT) emptySet() else setOf("tt_1"), saved.getValue(1).value[WATCHED_SERIES_IDS_KEY])
+            assertTrue("tt_2" in saved.getValue(2).value[WATCHED_SERIES_REVALIDATE_KEY].orEmpty())
+            assertEquals(switchMidClear, holder.hasBeenValidated("tt_2"))
+            assertFalse(holder.hasBeenValidated("tt_1"))
+        }
     }
 
     private data class TraktSelection(

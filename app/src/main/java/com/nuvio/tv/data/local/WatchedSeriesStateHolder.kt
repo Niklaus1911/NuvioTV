@@ -67,7 +67,7 @@ class WatchedSeriesStateHolder internal constructor(
         private val REVALIDATE_KEY = stringPreferencesKey("revalidate_after")
         private val VALIDATION_RESET_KEY = intPreferencesKey("validation_reset_version")
         private const val VALIDATION_RESET_VERSION = 1
-        private const val DEFAULT_TTL_MS = 7L * 24 * 60 * 60 * 1000 // 7 days
+        internal const val DEFAULT_TTL_MS = 7L * 24 * 60 * 60 * 1000 // 7 days
         /** The wait before the holder retries a load of the active profile that did not land; it doubles up to [LOAD_RETRY_MAX_DELAY_MS]. */
         internal const val LOAD_RETRY_INITIAL_DELAY_MS = 500L
         internal const val LOAD_RETRY_MAX_DELAY_MS = 30_000L
@@ -632,6 +632,9 @@ class WatchedSeriesStateHolder internal constructor(
         return System.currentTimeMillis() < deadline
     }
 
+    /** When the given series needs re-validation, or null if it has never been validated. */
+    fun validationDeadline(contentId: String): Long? = activeDeadlines()[contentId]
+
     /**
      * Returns true if the series has ever been validated (has an entry in the map).
      */
@@ -641,12 +644,19 @@ class WatchedSeriesStateHolder internal constructor(
 
     /**
      * Clears all revalidation deadlines, forcing every series to be re-evaluated
-     * on the next CW pipeline cycle. Called when the user manually clears the CW cache.
+     * on the next CW pipeline cycle. Called when the user manually clears the CW cache and when
+     * [profileId]'s progress source changed, whether or not [profileId] is still active.
      */
     @Synchronized
     fun clearValidationState(profileId: Int = profileManager.activeProfileId.value) {
-        val current = claimMemoryFor(profileId) ?: return
-        write(current, current.ids, emptyMap(), deadlinesCleared = true)
+        val current = claimMemoryFor(profileId) ?: memory.value
+        if (current.profileId == profileId) {
+            write(current, current.ids, emptyMap(), deadlinesCleared = true)
+            return
+        }
+        // Not in memory: retry a read that is already running behind the queued clear.
+        if (loadingProfileId == profileId) stateGeneration += 1L
+        enqueueWrite(profileId) { prefs -> prefs.remove(REVALIDATE_KEY) }
     }
 
     /**

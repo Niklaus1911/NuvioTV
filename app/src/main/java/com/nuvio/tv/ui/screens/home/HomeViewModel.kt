@@ -129,7 +129,7 @@ class HomeViewModel @Inject constructor(
         internal const val EXTERNAL_META_PREFETCH_ADJACENT_DEBOUNCE_MS = 120L
         private const val MAX_ENRICHMENT_CACHE_SIZE = 64
         private const val MAX_PREFETCH_CACHE_SIZE = 64
-        private const val MAX_CW_CACHE_SIZE = 64
+        internal const val MAX_CW_CACHE_SIZE = 64
 
         private fun <K, V> createLruMap(maxSize: Int): MutableMap<K, V> {
             val lru = object : LinkedHashMap<K, V>(maxSize + 4, 0.75f, true) {
@@ -335,6 +335,10 @@ class HomeViewModel @Inject constructor(
     internal val discoveredOlderNextUpItems = Collections.synchronizedList(mutableListOf<ContinueWatchingItem.NextUp>())
     internal val cwLastProcessedNextUpContentIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     internal val cwProcessedOlderSeedContentIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Older seeds whose Next Up card is not settled yet. They are not marked as validated until it is. */
+    internal val cwPendingOlderSeedContentIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Aired next episodes found by Next Up, for badge lookups made before the episode aired. */
+    internal val cwAiredNextUpEpisodes = ConcurrentHashMap<String, Pair<Int, Int>>()
     /** Running rewatch cards whose close write is still in flight. */
     internal val cwPendingRewatchCloseContentIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -499,6 +503,8 @@ class HomeViewModel @Inject constructor(
                     discoveredOlderNextUpItems.clear()
                     cwLastProcessedNextUpContentIds.clear()
                     cwProcessedOlderSeedContentIds.clear()
+                    cwPendingOlderSeedContentIds.clear()
+                    cwAiredNextUpEpisodes.clear()
                     cwEnrichedNextUpOverlay.clear()
                     cwDiskSeededNextUpOverlayIds.clear()
                     cwEnrichedInProgressOverlay.clear()
@@ -861,6 +867,13 @@ class HomeViewModel @Inject constructor(
                     val profileChanged = previousProfileId != null && previousProfileId != currentProfileId
                     if (previousSource != null && previousSource != source && !profileChanged) {
                         // Genuine in-profile source change — clear CW caches to prevent mixing.
+                        // The old jobs end first: they would validate their series again.
+                        cwPipelineJob?.cancel()
+                        watchedSeriesStateHolder.clearValidationState(currentProfileId)
+                        cwProcessedOlderSeedContentIds.clear()
+                        cwNextUpResolutionCache.clear()
+                        cwNextUpNegativeCacheTimestamps.clear()
+                        cwLastBadgeEpisodeKeys = emptySet()
                         cwMetaCache.clear()
                         libraryPremiereEnrichment.clear()
                         libraryPremiereEnrichmentLoaded = false
