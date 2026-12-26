@@ -131,10 +131,12 @@ class UnplayableReleases internal constructor(
             .maxByOrNull { it.at }
     }
 
+    @Synchronized
     fun contains(nzbUrl: String?, title: String?, size: Long?, servers: List<String>, posted: Long? = null): Boolean =
         outcome(nzbUrl, title, size, servers, posted).failed
 
     /** Whether the release showed its first frame with these providers within [PLAYED_MS]. */
+    @Synchronized
     fun played(nzbUrl: String?, title: String?, size: Long?, servers: List<String>, posted: Long? = null): Boolean =
         outcome(nzbUrl, title, size, servers, posted).played
 

@@ -45,8 +45,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.withContext
@@ -165,7 +167,9 @@ class StreamRepositoryImpl @Inject constructor(
                     sourceConfiguration.usenetSources.availableFirst, unplayable::sibling))
             }
         )
-    }
+        // Every setting read above would otherwise wait for a frame on a busy main thread. Conflated
+        // like the session itself: a slow collector still gets only the latest results.
+    }.flowOn(Dispatchers.IO).conflate()
 
     private val unplayable by lazy { UnplayableReleases.get(context) }
     override suspend fun getCachedStreamsFromAllAddons(

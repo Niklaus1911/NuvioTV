@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -77,6 +78,55 @@ class StreamRepositoryPluginIsolationTest {
         coVerify(exactly = 1) { harness.api.getStreams(any()) }
         tmdbResult.complete(null)
         Unit
+    }
+
+    @Test
+    fun `settings are not read on the collecting thread`() = runBlocking {
+        val harness = newHarness(listOf(compatibleScraper()))
+        val collector = Thread.currentThread()
+        val readOnCollector = java.util.Collections.synchronizedList(mutableListOf<String>())
+        fun <T> tracked(name: String, value: T) = flow {
+            if (Thread.currentThread() === collector) readOnCollector += name
+            emit(value)
+        }
+        every { harness.addonRepository.getInstalledAddons() } returns tracked("addons", listOf(compatibleAddon()))
+        every { harness.pluginManager.pluginsEnabled } returns tracked("plugins", false)
+
+        val results = harness.repository.getStreamsFromAllAddons("movie", "tt123", null, null)
+            .onEach { assertTrue(Thread.currentThread() === collector) }
+            .toList()
+
+        assertEquals(emptyList<String>(), readOnCollector)
+        assertTrue(results.first() is NetworkResult.Loading)
+        assertTrue(results.last() is NetworkResult.Success)
+    }
+
+    @Test
+    fun `a slow collector skips to the newest results`() = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        val sources = List(20) { i ->
+            ServerStreamSource("Server $i", preferred = false) {
+                release.await()
+                kotlinx.coroutines.delay(i * 5L)
+                listOf(Stream(name = "$i", title = null, description = null, url = "https://server.test/$i", ytId = null,
+                    infoHash = null, fileIdx = null, externalUrl = null, behaviorHints = null, addonName = "Server $i", addonLogo = null))
+            }
+        }
+        val harness = newHarness(emptyList(), addons = emptyList(), serverSources = sources)
+        val deliveries = mutableListOf<NetworkResult<List<AddonStreams>>>()
+
+        harness.repository.getStreamsFromAllAddons("movie", "tt123", null, null).collect { result ->
+            deliveries += result
+            if (deliveries.size == 1) {
+                release.complete(Unit)
+                while (harness.repository.getCachedStreamsFromAllAddons("movie", "tt123", null, null)?.size != sources.size) {
+                    kotlinx.coroutines.delay(10)
+                }
+            }
+        }
+
+        assertTrue("deliveries: ${deliveries.size}", deliveries.size <= 4)
+        assertEquals(sources.size, (deliveries.last() as NetworkResult.Success).data.size)
     }
 
     @Test

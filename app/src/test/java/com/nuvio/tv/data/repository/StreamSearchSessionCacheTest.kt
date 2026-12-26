@@ -7,7 +7,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
@@ -16,6 +18,7 @@ import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StreamSearchSessionCacheTest {
@@ -114,6 +117,38 @@ class StreamSearchSessionCacheTest {
             "A",
             cache.peek(mediaKey(searchMode = "", priorityBingeGroup = "local-plugin-a"))?.single()?.addonName
         )
+    }
+
+    @Test
+    fun `a refresh cancelled before it starts leaves the newer search running`() = runTest {
+        val cache = StreamSearchSessionCache()
+        val producers = AtomicInteger(0)
+        val release = CompletableDeferred<Unit>()
+        val key = mediaKey(searchMode = "", priorityBingeGroup = "")
+        val results = mutableListOf<NetworkResult<List<AddonStreams>>>()
+        val started = CompletableDeferred<Unit>()
+        val newer = launch {
+            cache.observe(key, forceRefresh = true) {
+                flow {
+                    started.complete(Unit)
+                    release.await()
+                    emitAll(countedResult(producers, "new"))
+                }
+            }.collect { results += it }
+        }
+        started.await()
+
+        launch {
+            cancel()
+            cache.observe(key, forceRefresh = true) { countedResult(producers, "cancelled") }.collect { }
+        }.join()
+        release.complete(Unit)
+        newer.join()
+
+        assertEquals(1, producers.get())
+        val last = results.last()
+        assertTrue(last is NetworkResult.Success)
+        assertEquals(listOf("new"), (last as NetworkResult.Success).data.map { it.addonName })
     }
 
     private fun mediaKey(searchMode: String, priorityBingeGroup: String) = StreamSearchRequestKey(
