@@ -78,6 +78,14 @@ class WatchStateMutationStore @Inject constructor(
         return store(profileId).data.first()[progressDeletesKey].orEmpty()
     }
 
+    /** Forgets queued entries that were watched later in [remote], so they neither win the merge nor get uploaded. */
+    suspend fun dropOutdatedProgressUpserts(remote: Map<String, WatchProgress>, profileId: Int) {
+        val outdated = pendingProgressUpserts(profileId).filter { (key, progress) ->
+            remote[key]?.let { it.lastWatched > progress.lastWatched } == true
+        }
+        acknowledgeProgressUpserts(outdated, profileId)
+    }
+
     suspend fun acknowledgeProgressUpserts(
         entries: Map<String, WatchProgress>,
         profileId: Int

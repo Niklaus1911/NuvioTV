@@ -10,6 +10,7 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +55,16 @@ class AddonManifestPlaceholderTest {
         const val PLACEHOLDER_VERSION = ""
         /** Mirrors AddonRepositoryImpl.MANIFEST_CACHE_TTL_MS, which is private. */
         const val MANIFEST_CACHE_TTL_MS = 6 * 60 * 60 * 1000L
+    }
+
+    @Test
+    fun `an applied download is reported for the profile it belongs to`() = runBlocking {
+        val addonSyncService = mockk<AddonSyncService>(relaxed = true)
+
+        newRepository(addonSyncService = addonSyncService).repository
+            .reconcileWithRemoteAddonUrls(remoteUrls = listOf(addonUrl), profileId = 2)
+
+        verify(exactly = 1) { addonSyncService.markDownloaded(2) }
     }
 
     @Test
@@ -378,7 +389,8 @@ class AddonManifestPlaceholderTest {
         userSetNames: kotlinx.coroutines.flow.Flow<Map<String, String>> = flowOf(emptyMap()),
         reachable: Boolean = false,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
-        clock: () -> Long = System::currentTimeMillis
+        clock: () -> Long = System::currentTimeMillis,
+        addonSyncService: AddonSyncService = mockk(relaxed = true)
     ): Harness {
         val manifestCalls = AtomicInteger()
         val isReachable = AtomicBoolean(reachable)
@@ -401,7 +413,7 @@ class AddonManifestPlaceholderTest {
             repository = AddonRepositoryImpl(
                 api = api,
                 preferences = preferences,
-                addonSyncService = mockk<AddonSyncService>(relaxed = true),
+                addonSyncService = addonSyncService,
                 authManager = mockk<AuthManager>(relaxed = true),
                 context = newContext(),
                 dispatcher = dispatcher,

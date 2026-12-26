@@ -39,6 +39,7 @@ private const val PROVIDER_CREDENTIAL_TAG = "ProviderCredentialSync"
 private const val PROVIDER_CREDENTIAL_PUSH_DEBOUNCE_MS = 500L
 private const val PROVIDER_CREDENTIAL_FOREGROUND_DELAY_MS = 2500L
 private const val PROVIDER_CREDENTIAL_FOREGROUND_MIN_INTERVAL_MS = 60_000L
+private const val PROVIDER_CREDENTIAL_DATA = "provider_credentials"
 private const val API_KEY_FIELD = "api_key"
 private const val CLIENT_ID_FIELD = "client_id"
 
@@ -91,7 +92,8 @@ class ProviderCredentialSyncService @Inject constructor(
                     val baseline = baselineSnapshots.getOrPut(credentialScope) {
                         observedSnapshots[profileId] ?: localSnapshot
                     }
-                    credentialScope in pendingScopes || baseline != localSnapshot
+                    !authManager.awaitsFirstDownload(PROVIDER_CREDENTIAL_DATA, profileId) &&
+                        (credentialScope in pendingScopes || baseline != localSnapshot)
                 }
                 if (shouldPush) {
                     pushSnapshot(localSnapshot)
@@ -117,6 +119,7 @@ class ProviderCredentialSyncService @Inject constructor(
                     baselineSnapshots[credentialScope] = remoteSnapshot
                     pendingScopes.remove(credentialScope)
                 }
+                authManager.markDownloaded(PROVIDER_CREDENTIAL_DATA, profileId)
                 lastForegroundPullAtMs = SystemClock.elapsedRealtime()
                 Log.d(
                     PROVIDER_CREDENTIAL_TAG,
@@ -303,7 +306,10 @@ class ProviderCredentialSyncService @Inject constructor(
     }
 
     private suspend fun handleLocalSnapshot(snapshot: ProviderCredentialSnapshot) {
+        // Read before the lock: the first download can run while this waits, and the snapshot is older.
+        val mayBeOutdated = authManager.awaitsFirstDownload(PROVIDER_CREDENTIAL_DATA, snapshot.profileId)
         syncMutex.withLock {
+            if (mayBeOutdated) return
             val previous = synchronized(stateLock) {
                 observedSnapshots.put(snapshot.profileId, snapshot)
             }

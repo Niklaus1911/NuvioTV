@@ -1,8 +1,10 @@
 package com.nuvio.tv.core.sync
 
+import com.nuvio.tv.TestPreferencesStore
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.core.tracking.TrackingProgressProviderRegistry
+import com.nuvio.tv.data.local.ProfileDataStoreFactory
 import com.nuvio.tv.data.local.TraktSettingsDataStore
 import com.nuvio.tv.data.local.WatchProgressPreferences
 import com.nuvio.tv.data.local.WatchedItemsPreferences
@@ -11,17 +13,21 @@ import com.nuvio.tv.domain.model.WatchedItem
 import com.nuvio.tv.domain.model.mutationKey
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.result.PostgrestResult
+import io.github.jan.supabase.serializer.KotlinXSerializer
+import io.ktor.http.Headers
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -101,6 +107,57 @@ class WatchStateSyncServiceTest {
 
         assertTrue(service.pushToRemote(4).isFailure)
         coVerify(exactly = 0) { mutationStore.acknowledgeProgressUpserts(any(), any()) }
+    }
+
+    @Test
+    fun `a queued entry does not replace one watched later on another device`() = runTest {
+        for (delta in listOf(false, true)) {
+            assertEquals("delta=$delta", "local=300 uploads=[]", syncConflict(delta, queuedAt = 200L, remoteAt = 300L))
+        }
+    }
+
+    @Test
+    fun `a queued entry watched later than the account's is kept and uploaded`() = runTest {
+        for (delta in listOf(false, true)) {
+            assertEquals("delta=$delta", "local=200 uploads=[200]", syncConflict(delta, queuedAt = 200L, remoteAt = 100L))
+        }
+    }
+
+    /** The same title was watched on this TV and on another device; downloads, then uploads what is still queued. */
+    private suspend fun syncConflict(delta: Boolean, queuedAt: Long, remoteAt: Long): String {
+        val stores = mutableMapOf<String, TestPreferencesStore>()
+        val factory = mockk<ProfileDataStoreFactory>()
+        every { factory.get(any(), any()) } answers {
+            stores.getOrPut("${firstArg<Int>()}:${secondArg<String>()}") { TestPreferencesStore() }
+        }
+        val preferences = WatchProgressPreferences(factory, profileManager())
+        val mutationStore = WatchStateMutationStore(factory)
+        val uploads = mutableListOf<Long>()
+        val row = """"event_id":5,"operation":"upsert","user_id":"user","progress_key":"movie","content_id":"movie",""" +
+            """"content_type":"movie","video_id":"movie","position":9000,"duration":10000,"last_watched":$remoteAt"""
+        val postgrest = mockk<Postgrest>()
+        every { postgrest.serializer } returns KotlinXSerializer(Json { ignoreUnknownKeys = true })
+        coEvery { postgrest.rpc(any(), any<JsonObject>()) } answers {
+            val body = when (firstArg<String>()) {
+                "sync_get_watch_progress_delta_cursor" -> "5"
+                "sync_pull_watch_progress", "sync_pull_watch_progress_delta" -> "[{$row}]"
+                else -> "null".also {
+                    secondArg<JsonObject>().getValue("p_entries").jsonArray
+                        .mapTo(uploads) { it.jsonObject.getValue("last_watched").jsonPrimitive.long }
+                }
+            }
+            PostgrestResult(body, Headers.Empty, postgrest)
+        }
+        val queued = progress("movie").copy(lastWatched = queuedAt)
+        preferences.saveProgress(queued, profileId = 1)
+        mutationStore.queueProgressUpserts(mapOf("movie" to queued), 1)
+        if (delta) preferences.setDeltaState(4L, profileId = 1)
+        val service = progressService(postgrest, preferences, mutationStore)
+
+        service.syncDeltaFromRemote(1).getOrThrow()
+        service.pushToRemote(1).getOrThrow()
+
+        return "local=${preferences.getAllRawEntries(1).getValue("movie").lastWatched} uploads=$uploads"
     }
 
     @Test

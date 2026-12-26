@@ -293,6 +293,7 @@ class StartupSyncService @Inject constructor(
 
                 addonRepository.reconcileWithRemoteAddonUrls(
                     remoteUrls = remoteAddonUrls,
+                    profileId = profileId,
                     removeMissingLocal = true
                 )
 
@@ -706,6 +707,7 @@ class StartupSyncService @Inject constructor(
                     val remoteAddonUrls = addonSyncService.getRemoteAddonUrls().getOrElse { throw it }
                     addonRepository.reconcileWithRemoteAddonUrls(
                         remoteUrls = remoteAddonUrls,
+                        profileId = profileId,
                         removeMissingLocal = true
                     )
                     Log.d(TAG, "Pulled ${remoteAddonUrls.size} addons from remote for profile $profileId")
@@ -844,6 +846,7 @@ class StartupSyncService @Inject constructor(
             val remoteAddonUrls = addonSyncService.getRemoteAddonUrls().getOrElse { throw it }
             addonRepository.reconcileWithRemoteAddonUrls(
                 remoteUrls = remoteAddonUrls,
+                profileId = profileId,
                 removeMissingLocal = true
             )
             Log.d(TAG, "Realtime addons pull reconciled ${remoteAddonUrls.size} addons for profile $profileId")

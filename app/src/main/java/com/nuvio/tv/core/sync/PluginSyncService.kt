@@ -20,6 +20,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "PluginSyncService"
+private const val PLUGIN_DATA = "plugins"
 
 @Singleton
 class PluginSyncService @Inject constructor(
@@ -66,6 +67,7 @@ class PluginSyncService @Inject constructor(
                 return@withContext Result.success(Unit)
             }
 
+            check(!authManager.awaitsFirstDownload(PLUGIN_DATA, profileId)) { "Plugins not downloaded yet" }
             val localRepos = pluginDataStore.repositories.first()
             Log.d(TAG, "pushToRemote: localRepos count=${localRepos.size} for profile $profileId")
 
@@ -96,6 +98,9 @@ class PluginSyncService @Inject constructor(
             Result.failure(e)
         }
     }
+
+    /** Called once the downloaded list is applied. */
+    fun markDownloaded() = authManager.markDownloaded(PLUGIN_DATA, pluginProfileId())
 
     suspend fun getRemoteRepoUrls(): Result<List<RemotePluginInfo>> = withContext(Dispatchers.IO) {
         try {

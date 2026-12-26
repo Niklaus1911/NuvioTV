@@ -44,10 +44,15 @@ class MediaServerSyncServiceTest {
     private val calls = mutableListOf<String>()
     private val authState = MutableStateFlow<AuthState>(AuthState.FullAccount("user", "user@example.com"))
     private val activeProfileId = MutableStateFlow(1)
+    private var awaitsDownload = false
     private val repository = ServerRepository(MemoryServerPersistence(), listOf(FakeServerProvider()), CoroutineScope(Dispatchers.Unconfined))
     private val service = MediaServerSyncService(
         postgrest = postgrest(),
-        authManager = mockk<AuthManager>(relaxed = true) { every { authState } returns this@MediaServerSyncServiceTest.authState },
+        authManager = mockk<AuthManager>(relaxed = true) {
+            every { authState } returns this@MediaServerSyncServiceTest.authState
+            every { awaitsFirstDownload("media_servers", any()) } answers { awaitsDownload }
+            every { markDownloaded("media_servers", any()) } answers { awaitsDownload = false }
+        },
         profileManager = mockk<ProfileManager> { every { activeProfileId } returns this@MediaServerSyncServiceTest.activeProfileId },
         repository = repository,
         syncClientIdentity = mockk { every { currentClientId() } returns "tv-test" }
@@ -121,6 +126,25 @@ class MediaServerSyncServiceTest {
         assertEquals("shared", pushed.token)
         assertFalse(pushed.libraries.single().selected)
         assertEquals("sync_push_media_servers", calls.last())
+    }
+
+    @Test
+    fun editsOfAStartWithoutTheAccountServerDoNotReplaceNewerServers() = runBlocking {
+        remote = listOf(synced("a", server = "s1", token = "old"))
+        service.syncFromRemote(1).getOrThrow()
+        awaitsDownload = true
+        authState.value = AuthState.Loading
+        repository.setLibrarySelected("a", "10", false)
+        repository.store(connection("local-c", server = "s3"), token = "token-c")
+        remote = listOf(synced("a", server = "s1", token = "newer"), synced("b", server = "s2"))
+        service.syncFromRemote(1).getOrThrow()
+        assertFalse("also after a restart", repository.syncSnapshot(1)!!.pendingPush)
+
+        authState.value = AuthState.FullAccount("user", "user@example.com")
+        service.syncFromRemote(1).getOrThrow()
+
+        assertEquals(listOf("newer", "token-b", "token-c"), remote!!.map { it.token })
+        assertTrue(remote!!.first().libraries.single().selected)
     }
 
     @Test

@@ -214,7 +214,8 @@ class PluginManagerRefreshTest {
         every { dataStore.repositories } returns flowOf(listOf(duplicateOld, duplicateCurrent))
         every { dataStore.scrapers } returns flowOf(listOf(orphanScraper, keptScraper))
 
-        val manager = newManager(dataStore)
+        val pluginSyncService = mockk<PluginSyncService>(relaxed = true)
+        val manager = newManager(dataStore, pluginSyncService = pluginSyncService)
         manager.reconcileWithRemoteRepoUrls(
             remotePlugins = listOf(RemotePluginInfo(url = "https://same.example/manifest.json")),
             removeMissingLocal = true,
@@ -223,6 +224,7 @@ class PluginManagerRefreshTest {
         coVerify(exactly = 1) { dataStore.saveRepositories(listOf(duplicateCurrent)) }
         coVerify(exactly = 1) { dataStore.deleteScraperCode("repo-dup-old:scraper") }
         coVerify(exactly = 1) { dataStore.saveScrapers(listOf(keptScraper)) }
+        verify(exactly = 1) { pluginSyncService.markDownloaded() }
     }
 
     @Test
@@ -498,10 +500,11 @@ class PluginManagerRefreshTest {
         dataStore: PluginDataStore,
         externalRepoParser: ExternalRepoParser = mockk(relaxed = true),
         externalExtensionLoader: ExternalExtensionLoader = mockk(relaxed = true),
+        pluginSyncService: PluginSyncService = mockk(relaxed = true),
     ): PluginManager = PluginManager(
         dataStore = dataStore,
         runtime = mockk(relaxed = true),
-        pluginSyncService = mockk(relaxed = true),
+        pluginSyncService = pluginSyncService,
         authManager = mockk<AuthManager>(relaxed = true),
         externalRepoParser = externalRepoParser,
         externalExtensionLoader = externalExtensionLoader,

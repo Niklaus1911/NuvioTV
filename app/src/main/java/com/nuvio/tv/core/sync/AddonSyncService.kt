@@ -17,6 +17,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "AddonSyncService"
+private const val ADDON_DATA = "addons"
 
 @Singleton
 class AddonSyncService @Inject constructor(
@@ -50,6 +51,7 @@ class AddonSyncService @Inject constructor(
                 return@withContext Result.success(Unit)
             }
 
+            check(!authManager.awaitsFirstDownload(ADDON_DATA, profileId)) { "Addons not downloaded yet" }
             val localUrls = addonPreferences.installedAddonUrls.first()
             val userSetNames = addonPreferences.userSetNames.first()
             val enabledStates = addonPreferences.addonEnabledStates.first()
@@ -84,6 +86,11 @@ class AddonSyncService @Inject constructor(
             Log.e(TAG, "Failed to push addons to remote", e)
             Result.failure(e)
         }
+    }
+
+    /** Called once the list downloaded for [profileId] is applied. After a switch it went to another profile. */
+    fun markDownloaded(profileId: Int) {
+        if (profileManager.activeProfileId.value == profileId) authManager.markDownloaded(ADDON_DATA, profileId)
     }
 
     suspend fun getRemoteAddonUrls(): Result<List<String>> = withContext(Dispatchers.IO) {
