@@ -16,6 +16,7 @@ internal class MdbListTestSyncStorage : MdbListSyncStorage {
     var failSave = false
     var failLoad = false
     var beforeSave: suspend () -> Unit = {}
+    var afterSave: suspend () -> Unit = {}
     var saveCalls = 0
     var savePlaybackCalls = 0
 
@@ -30,6 +31,7 @@ internal class MdbListTestSyncStorage : MdbListSyncStorage {
         if (failSave) throw IOException("Disk unavailable")
         profiles[profileId] = payload
         playbacks.remove(profileId)
+        afterSave()
     }
     override suspend fun remove(profileId: Int, checkScope: () -> Unit) {
         checkScope()
@@ -85,7 +87,10 @@ internal class MdbListSyncTestHarness(coroutineScope: CoroutineScope) {
     val activeProfile = MutableStateFlow(1)
     val storage = MdbListTestSyncStorage()
     val remote = MdbListTestSyncRemote()
-    val repository = MdbListSyncRepository(
+    val repository = restarted(coroutineScope)
+
+    /** A repository that starts from what is on disk, like a new app process. */
+    fun restarted(coroutineScope: CoroutineScope) = MdbListSyncRepository(
         storage, http.store, http.api, activeProfile, coroutineScope, { http.now },
         coroutineScope.coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
     ) { remote }

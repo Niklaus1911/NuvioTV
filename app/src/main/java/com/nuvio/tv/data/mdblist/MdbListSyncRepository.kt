@@ -34,6 +34,8 @@ class MdbListSyncRepository(
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val mutex = Mutex()
+    // A cancelled save may still reach the disk, so the next one must write everything again.
+    private var fullSaveNeeded = false
     private val gate = TrackingRefreshGate()
     private val mutableState = MutableStateFlow(MdbListSyncState())
     private val mutableProjection = MutableStateFlow(MdbListProgressState())
@@ -156,9 +158,7 @@ class MdbListSyncRepository(
         storage.loadPlayback(scope.profileId)
             ?.takeIf(String::isNotBlank)
             ?.let { storagePlayback ->
-                decodePlaybackOverride(storagePlayback, persistedSnapshot, accountId)?.let { playback ->
-                    snapshot = snapshot.copy(playback = playback)
-                }
+                persistedSnapshot?.withPlaybackOverride(storagePlayback)?.let { snapshot = it }
             }
         checkScope(scope)
         val projection = runCatching { MdbListProgressProjection(snapshot) }.getOrNull()
@@ -172,18 +172,16 @@ class MdbListSyncRepository(
         checkScope(scope)
         val previous = mutableState.value.snapshot
         val currentProjection = mutableProjection.value.projection
-        val onlyPlaybackChanged = previous != null &&
+        // The playback file also holds the check times, so a refresh that finds nothing new does not rewrite the lists.
+        val listsUnchanged = !fullSaveNeeded && previous != null &&
             previous.watched === snapshot.watched &&
             previous.dropped === snapshot.dropped &&
             previous.ratings === snapshot.ratings &&
-            previous.library === snapshot.library &&
-            previous.invalidatedBuckets === snapshot.invalidatedBuckets &&
-            previous.watermark == snapshot.watermark &&
-            previous.activities === snapshot.activities &&
-            previous.checkedAtEpochMs == snapshot.checkedAtEpochMs &&
+            snapshot.library.hasSameListsAs(previous.library) &&
+            previous.invalidatedBuckets == snapshot.invalidatedBuckets &&
             previous.isInitialized == snapshot.isInitialized &&
             previous.accountId == snapshot.accountId
-        val storedSnapshot = if (onlyPlaybackChanged) {
+        val storedSnapshot = if (listsUnchanged) {
             snapshot
         } else {
             snapshot.copy(storageRevision = UUID.randomUUID().toString())
@@ -191,43 +189,61 @@ class MdbListSyncRepository(
         val projection = if (previous != null && previous.watched === snapshot.watched &&
             previous.playback === snapshot.playback && previous.dropped === snapshot.dropped) {
             currentProjection
-        } else if (onlyPlaybackChanged && currentProjection !== MdbListProgressProjection.Empty) {
+        } else if (listsUnchanged && currentProjection !== MdbListProgressProjection.Empty) {
             currentProjection.withUpdatedPlayback(snapshot.playback)
         } else MdbListProgressProjection(storedSnapshot)
-        if (onlyPlaybackChanged) {
+        if (listsUnchanged) {
             val playbackPayload = json.encodeToString(
                 MdbListPlaybackOverride(
                     accountId = storedSnapshot.accountId,
                     storageRevision = storedSnapshot.storageRevision,
-                    playback = storedSnapshot.playback
+                    playback = storedSnapshot.playback,
+                    activities = storedSnapshot.activities,
+                    watermark = storedSnapshot.watermark,
+                    checkedAtEpochMs = storedSnapshot.checkedAtEpochMs,
+                    libraryCheckedAtEpochMs = storedSnapshot.library?.checkedAtEpochMs
                 )
             )
             storage.savePlayback(scope.profileId, playbackPayload) { checkScope(scope) }
         } else {
             val payload = json.encodeToString(storedSnapshot)
-            storage.save(scope.profileId, payload) { checkScope(scope) }
+            try {
+                storage.save(scope.profileId, payload) { checkScope(scope) }
+                fullSaveNeeded = false
+            } catch (error: CancellationException) {
+                fullSaveNeeded = true
+                throw error
+            }
         }
         checkScope(scope)
         mutableProjection.value = MdbListProgressState(scope, projection)
         mutableState.value = MdbListSyncState(scope, storedSnapshot)
     }
 
-    private fun decodePlaybackOverride(
-        payload: String,
-        persistedSnapshot: MdbListSyncSnapshot?,
-        accountId: Long
-    ): List<MdbListPlayback>? {
+    // Every library refresh returns a new instance. Map equality ignores order, but list order decides item order.
+    private fun MdbListLibrarySnapshot?.hasSameListsAs(previous: MdbListLibrarySnapshot?): Boolean =
+        this === previous || this != null && previous != null &&
+            copy(checkedAtEpochMs = previous.checkedAtEpochMs) == previous &&
+            itemsByList.keys.toList() == previous.itemsByList.keys.toList()
+
+    private fun MdbListSyncSnapshot.withPlaybackOverride(payload: String): MdbListSyncSnapshot? {
         val override = runCatching {
             json.decodeFromString<MdbListPlaybackOverride>(payload)
         }.getOrNull()
         if (override != null) {
-            return override.playback.takeIf {
-                persistedSnapshot != null && override.accountId == accountId &&
-                    override.storageRevision == persistedSnapshot.storageRevision
-            }
+            if (override.accountId != accountId || override.storageRevision != storageRevision) return null
+            // Overrides written by older versions only hold playback.
+            return copy(
+                playback = override.playback,
+                activities = override.activities ?: activities,
+                watermark = override.watermark ?: watermark,
+                checkedAtEpochMs = override.checkedAtEpochMs ?: checkedAtEpochMs,
+                library = library?.copy(checkedAtEpochMs = override.libraryCheckedAtEpochMs ?: library.checkedAtEpochMs)
+            )
         }
         return runCatching { json.decodeFromString<List<MdbListPlayback>>(payload) }.getOrNull()
-            ?.takeIf { persistedSnapshot != null && persistedSnapshot.storageRevision == null }
+            ?.takeIf { storageRevision == null }
+            ?.let { copy(playback = it) }
     }
 
     private fun shouldRefresh(intent: TrackingRefreshIntent): Boolean {
@@ -265,5 +281,9 @@ class MdbListSyncRepository(
 private data class MdbListPlaybackOverride(
     val accountId: Long,
     val storageRevision: String? = null,
-    val playback: List<MdbListPlayback>
+    val playback: List<MdbListPlayback>,
+    val activities: MdbListActivities? = null,
+    val watermark: String? = null,
+    val checkedAtEpochMs: Long? = null,
+    val libraryCheckedAtEpochMs: Long? = null
 )
