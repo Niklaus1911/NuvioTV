@@ -20,11 +20,15 @@ import com.nuvio.tv.domain.model.LibrarySyncKey
 import com.nuvio.tv.domain.model.LibrarySyncReducer
 import com.nuvio.tv.domain.model.LibrarySyncState
 import com.nuvio.tv.domain.model.SavedLibraryItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -46,22 +50,56 @@ class LibraryPreferences @Inject constructor(
     private val mutationRevisionKey = longPreferencesKey("library_mutation_revision")
     private val snapshotVersionKey = intPreferencesKey("library_snapshot_version")
 
+    // Items decoded by the last read, keyed by their stored JSON, as in WatchedItemsPreferences: every
+    // collector and edit reads the full set, so unchanged entries are reused instead of parsed again.
+    // Values depend only on the key, so reading another profile only costs cache hits. Entries that
+    // fail to parse are cached as null.
+    private var decodeCache: Map<String, SavedLibraryItem?> = emptyMap()
+
+    // Synchronized so that collectors starting together share one decoded copy.
+    @Synchronized
+    private fun decodeItems(raw: Set<String>): List<SavedLibraryItem> {
+        val previous = decodeCache
+        val decoded = HashMap<String, SavedLibraryItem?>(raw.size * 2)
+        val items = ArrayList<SavedLibraryItem>(raw.size)
+        raw.forEach { json ->
+            val item = if (previous.containsKey(json)) {
+                previous[json]
+            } else {
+                runCatching { gson.fromJson(json, SavedLibraryItem::class.java) }.getOrNull()
+            }
+            decoded[json] = item
+            if (item != null) items += item
+        }
+        decodeCache = decoded
+        return items
+    }
+
     private fun store(profileId: Int = profileManager.activeProfileId.value) =
         factory.get(profileId, FEATURE)
+
+    // One at a time, so edits reach DataStore's queue in the order they were started.
+    private val editDispatcher = Dispatchers.Default.limitedParallelism(1)
+
+    /** DataStore runs [transform] on the caller's thread, and the library edits start on the main one. */
+    private suspend fun edit(profileId: Int, transform: suspend (MutablePreferences) -> Unit) =
+        withContext(editDispatcher) { store(profileId).edit(transform) }
 
     val sortOption: Flow<String?> = profileManager.activeProfileId.flatMapLatest { profileId ->
         factory.get(profileId, FEATURE).data.map { preferences ->
             preferences[sortOptionKey]
-        }
+        }.distinctUntilChanged()
     }
 
     val libraryItems: Flow<List<SavedLibraryItem>> =
         profileManager.activeProfileId.flatMapLatest(::observeItems)
 
     fun observeItems(profileId: Int): Flow<List<SavedLibraryItem>> =
-        factory.get(profileId, FEATURE).data.map { preferences ->
-            preferences.toLibrarySyncState().items
-        }
+        factory.get(profileId, FEATURE).data
+            .map { preferences -> preferences.toLibrarySyncState().items }
+            // The store also holds the sort option, selected tabs, sync cursor and pending keys.
+            .distinctUntilChanged()
+            .flowOn(Dispatchers.Default)
 
     suspend fun setSortOption(key: String) {
         store().edit { preferences ->
@@ -72,7 +110,7 @@ class LibraryPreferences @Inject constructor(
     val lastSelectedList: Flow<String?> = profileManager.activeProfileId.flatMapLatest { profileId ->
         factory.get(profileId, FEATURE).data.map { preferences ->
             preferences[lastSelectedListKey]
-        }
+        }.distinctUntilChanged()
     }
 
     suspend fun setLastSelectedList(key: String) {
@@ -84,7 +122,7 @@ class LibraryPreferences @Inject constructor(
     val lastSelectedType: Flow<String?> = profileManager.activeProfileId.flatMapLatest { profileId ->
         factory.get(profileId, FEATURE).data.map { preferences ->
             preferences[lastSelectedTypeKey]
-        }
+        }.distinctUntilChanged()
     }
 
     suspend fun setLastSelectedType(key: String) {
@@ -115,7 +153,7 @@ class LibraryPreferences @Inject constructor(
         item: SavedLibraryItem,
         profileId: Int = profileManager.activeProfileId.value
     ) {
-        store(profileId).edit { preferences ->
+        edit(profileId) { preferences ->
             val updated = LibrarySyncReducer.upsertLocal(
                 state = preferences.toLibrarySyncState(),
                 item = item,
@@ -132,7 +170,7 @@ class LibraryPreferences @Inject constructor(
         profileId: Int = profileManager.activeProfileId.value
     ): Boolean {
         var changed = false
-        store(profileId).edit { preferences ->
+        edit(profileId) { preferences ->
             val state = preferences.toLibrarySyncState()
             val existing = state.items.firstOrNull { item ->
                 item.id == itemId && item.type.equals(itemType, ignoreCase = true)
@@ -158,7 +196,7 @@ class LibraryPreferences @Inject constructor(
     ): Boolean {
         if (changes.isEmpty()) return false
         var changed = false
-        store(profileId).edit { preferences ->
+        edit(profileId) { preferences ->
             val state = preferences.toLibrarySyncState()
             val updated = changes.fold(state) { current, change ->
                 LibrarySyncReducer.setStatusLocal(
@@ -192,7 +230,7 @@ class LibraryPreferences @Inject constructor(
         itemType: String,
         profileId: Int = profileManager.activeProfileId.value
     ) {
-        store(profileId).edit { preferences ->
+        edit(profileId) { preferences ->
             val updated = LibrarySyncReducer.deleteLocal(
                 state = preferences.toLibrarySyncState(),
                 contentId = itemId,
@@ -214,7 +252,7 @@ class LibraryPreferences @Inject constructor(
         logo: String,
         profileId: Int = profileManager.activeProfileId.value
     ) {
-        store(profileId).edit { preferences ->
+        edit(profileId) { preferences ->
             val state = preferences.toLibrarySyncState()
             val updatedItems = state.items.map { item ->
                 if (item.id == id && item.type.equals(type, ignoreCase = true)) {
@@ -227,8 +265,8 @@ class LibraryPreferences @Inject constructor(
         }
     }
 
-    override suspend fun getSyncState(profileId: Int): LibrarySyncState {
-        return store(profileId).data.first().toLibrarySyncState()
+    override suspend fun getSyncState(profileId: Int): LibrarySyncState = withContext(Dispatchers.Default) {
+        store(profileId).data.first().toLibrarySyncState()
     }
 
     override suspend fun applyRemoteSnapshot(
@@ -237,7 +275,7 @@ class LibraryPreferences @Inject constructor(
         cursorEventId: Long
     ): LibrarySnapshotApplyResult {
         lateinit var result: LibrarySnapshotApplyResult
-        store(profileId).edit { preferences ->
+        edit(profileId) { preferences ->
             result = LibrarySyncReducer.applySnapshot(
                 state = preferences.toLibrarySyncState(),
                 remoteItems = remoteItems,
@@ -253,7 +291,7 @@ class LibraryPreferences @Inject constructor(
         events: Collection<LibraryDeltaEvent>
     ): LibraryDeltaApplyResult {
         lateinit var result: LibraryDeltaApplyResult
-        store(profileId).edit { preferences ->
+        edit(profileId) { preferences ->
             result = LibrarySyncReducer.applyDelta(
                 state = preferences.toLibrarySyncState(),
                 events = events
@@ -265,7 +303,7 @@ class LibraryPreferences @Inject constructor(
 
     override suspend fun queueAllItemsForPush(profileId: Int): LibrarySyncState {
         lateinit var result: LibrarySyncState
-        store(profileId).edit { preferences ->
+        edit(profileId) { preferences ->
             result = LibrarySyncReducer.queueAllItemsForPush(
                 preferences.toLibrarySyncState()
             )
@@ -279,7 +317,7 @@ class LibraryPreferences @Inject constructor(
         expectedMutationRevision: Long
     ): Boolean {
         var acknowledged = false
-        store(profileId).edit { preferences ->
+        edit(profileId) { preferences ->
             val updated = LibrarySyncReducer.acknowledgePush(
                 state = preferences.toLibrarySyncState(),
                 expectedMutationRevision = expectedMutationRevision
@@ -295,7 +333,7 @@ class LibraryPreferences @Inject constructor(
     private fun Preferences.toLibrarySyncState(): LibrarySyncState {
         return LibrarySyncReducer.sanitize(
             LibrarySyncState(
-                items = decodeSet(libraryItemsKey, SavedLibraryItem::class.java),
+                items = decodeItems(this[libraryItemsKey].orEmpty()),
                 deltaCursorEventId = this[deltaCursorKey] ?: 0L,
                 deltaInitialized = this[deltaInitializedKey] ?: false,
                 pendingUpsertKeys = decodeSet(pendingUpsertKeysKey, LibrarySyncKey::class.java),
